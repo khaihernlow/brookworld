@@ -13,8 +13,8 @@ from shapely.ops import linemerge, polygonize, unary_union
 from geo import B, ll_to_local
 
 CACHE = Path(os.environ.get("BROOKWORLD_CACHE", Path.home() / ".cache" / "brookworld")) / "osm"
-ENDPOINTS = ["https://overpass-api.de/api/interpreter", "https://overpass.private.coffee/api/interpreter",
-             "https://maps.mail.ru/osm/tools/overpass/api/interpreter", "https://overpass.kumi.systems/api/interpreter"]
+ENDPOINTS = ["https://maps.mail.ru/osm/tools/overpass/api/interpreter", "https://overpass-api.de/api/interpreter", "https://overpass.private.coffee/api/interpreter",
+             "https://overpass.kumi.systems/api/interpreter"]
 
 QUERY = """
 [out:json][timeout:180];

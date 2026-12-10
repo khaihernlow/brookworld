@@ -4,6 +4,7 @@ import { skyAt, localClock } from '../astro.ts';
 import { CENTER, TZ } from '../geo.ts';
 import { season, type WeatherReport } from '../live/weather.ts';
 import { buildBuildings, type BuildingChunk } from './buildings.ts';
+import { buildLandmarks } from './landmarks.ts';
 import { MapControls } from './controls.ts';
 import { buildGround, buildMarkings, buildWater, type Surface } from './ground.ts';
 import { Post } from './post.ts';
@@ -93,6 +94,7 @@ export class Engine {
     const b = buildBuildings(doc, this.surface);
     this.chunks = b.chunks;
     this.scene.add(b.group);
+    this.scene.add(buildLandmarks(doc, this.surface));
     this.trees = new TreeSystem(trees, this.surface, { nearDist: this.tier.treeNear, keep: this.tier.treeKeep, extent: doc.extent, detail: this.tier.name === 'high' ? 4 : 3, capacity: 3500 });
     this.scene.add(this.trees.group);
     this.lampMesh = this.buildLamps(g.lamps);

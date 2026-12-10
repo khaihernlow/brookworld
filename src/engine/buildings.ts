@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { Building, CampusDoc } from '../data/campus.ts';
 import type { Surface } from './ground.ts';
 import { patchMaterial } from './shared.ts';
+import { landmarkFor } from './landmarks.ts';
 
 /**
  * Buildings: footprints from OpenStreetMap raised to the heights the LiDAR measured, stepped where the roof steps,
@@ -10,6 +11,7 @@ import { patchMaterial } from './shared.ts';
 
 // facade styles
 const S_PUNCHED = 0, S_RIBBON = 1, S_CURTAIN = 2, S_HOUSE = 3, S_PLAIN = 4, S_GARAGE = 5, S_ROTH = 6;
+// 7: New Computer Science brick; 8: louvred metal (mechanical penthouses). See landmarks.ts.
 // uses, for when the lights are on
 const U_ACADEMIC = 0, U_DORM = 1, U_HOSPITAL = 2, U_HOUSE = 3, U_OTHER = 4;
 
@@ -61,6 +63,8 @@ function lookBase(b: Building): { style: number; use: number; wall: THREE.Color;
   if (['university', 'school', 'college', 'public'].includes(b.k)) use = use === U_DORM ? U_DORM : U_ACADEMIC;
   if (b.k === 'hospital' || /Hospital|Health Sciences/i.test(b.n ?? '')) use = U_HOSPITAL;
   if (['house', 'detached', 'semidetached_house', 'bungalow'].includes(b.k)) use = U_HOUSE;
+  const lm = landmarkFor(b);
+  if (lm) return { style: lm.style, use, wall: srgb(lm.wall), roof: srgb(lm.roof), floor: lm.floor };
 
   for (const [re, look] of LANDMARKS) {
     if (b.n && re.test(b.n)) {
@@ -82,7 +86,7 @@ function lookBase(b: Building): { style: number; use: number; wall: THREE.Color;
   return { style, use, wall, roof: srgb(b.roofColour ?? pick(ROOF, hash(b.id + 29))), floor: use === U_DORM ? 3.0 : 4.0 };
 }
 
-interface Acc { pos: number[]; nrm: number[]; wall: number[]; sty: number[]; col: number[]; top: number[]; idx: number[]; owner: number[] }
+interface Acc { pos: number[]; nrm: number[]; wall: number[]; sty: number[]; col: number[]; top: number[]; fx: number[]; idx: number[]; owner: number[] }
 
 function signedArea(r: number[]) {
   let a = 0;
@@ -102,9 +106,12 @@ function pushTri(acc: Acc, a: number, b: number, c: number, want: THREE.Vector3)
 }
 
 let curTop = 0; // height of the wall being emitted above the building's base
+let curFx = 0;  // landmark flags of the wall being emitted (landmarks.ts FX_*)
+let edgeFx: Record<number, number> | null = null; // flags by edge of the ring being emitted
 
 function vert(acc: Acc, x: number, y: number, z: number, n: THREE.Vector3, w: number[], s: number[], c: THREE.Color) {
   acc.top.push(curTop);
+  acc.fx.push(curFx);
   acc.pos.push(x, y, z);
   acc.nrm.push(n.x, n.y, n.z);
   acc.wall.push(w[0], w[1], w[2], w[3]);
@@ -129,6 +136,7 @@ function walls(acc: Acc, ring: number[], y0: number, y1: number, g: number, outw
     _n.set(dz, 0, -dx);
     if (flip) _n.negate();
     const st = [seed, look.style, look.use, 0];
+    curFx = edgeFx?.[i] ?? 0;
     const v0 = vert(acc, ax, y0, az, _n, [0, y0 - g, L, look.floor], st, look.wall);
     const v1 = vert(acc, bx, y0, bz, _n, [L, y0 - g, L, look.floor], st, look.wall);
     const v2 = vert(acc, bx, y1, bz, _n, [L, y1 - g, L, look.floor], st, look.wall);
@@ -136,6 +144,7 @@ function walls(acc: Acc, ring: number[], y0: number, y1: number, g: number, outw
     pushTri(acc, v0, v1, v2, _n);
     pushTri(acc, v0, v2, v3, _n);
   }
+  curFx = 0;
 }
 
 function flatRoof(acc: Acc, rings: number[][], holesPer: number[][][], y: number, look: ReturnType<typeof lookOf>, seed: number) {
@@ -253,7 +262,7 @@ export function buildBuildings(doc: CampusDoc, surface: Surface) {
     cx /= ring0.length / 2; cz /= ring0.length / 2;
     const key = `${Math.floor((cx - x0) / CELL)},${Math.floor((cz - z0) / CELL)}`;
     let cell = cells.get(key);
-    if (!cell) { cell = { acc: { pos: [], nrm: [], wall: [], sty: [], col: [], top: [], idx: [], owner: [] }, ids: [] }; cells.set(key, cell); }
+    if (!cell) { cell = { acc: { pos: [], nrm: [], wall: [], sty: [], col: [], top: [], fx: [], idx: [], owner: [] }, ids: [] }; cells.set(key, cell); }
     const acc = cell.acc;
     const startIdx = acc.idx.length;
     const look = lookOf(b);
@@ -270,7 +279,9 @@ export function buildBuildings(doc: CampusDoc, surface: Surface) {
       flatRoof(acc, b.r, b.h ?? [], top, look, seed);
     } else {
       for (let k = 0; k < b.r.length; k++) {
+        edgeFx = k === 0 ? landmarkFor(b)?.edges ?? null : null;
         walls(acc, b.r[k], g, top, g, true, look, seed);
+        edgeFx = null;
         for (const h of b.h?.[k] ?? []) walls(acc, h, g, top, g, false, look, seed);
       }
       if (pitched) pitchedRoof(acc, bb, top, look, seed);
@@ -278,7 +289,8 @@ export function buildBuildings(doc: CampusDoc, surface: Surface) {
       // stepped parts rise from the main roof, so their walls never share a plane with the walls below
       for (const p of b.parts ?? []) {
         if (p.y <= top + 0.5) continue;
-        walls(acc, p.r, top - 0.05, p.y, g, true, look, seed);
+        const ps = landmarkFor(b)?.partStyle;
+        walls(acc, p.r, top - 0.05, p.y, g, true, ps !== undefined ? { ...look, style: ps, wall: srgb('#6e7072') } : look, seed);
         flatRoof(acc, [p.r], [], p.y, look, seed);
       }
     }
@@ -297,6 +309,7 @@ export function buildBuildings(doc: CampusDoc, surface: Surface) {
     g.setAttribute('aStyle', new THREE.Float32BufferAttribute(acc.sty, 4));
     g.setAttribute('aCol', new THREE.Float32BufferAttribute(acc.col, 3));
     g.setAttribute('aTop', new THREE.Float32BufferAttribute(acc.top, 1));
+    g.setAttribute('aFx', new THREE.Float32BufferAttribute(acc.fx, 1));
     g.setIndex(acc.pos.length / 3 > 65535 ? new THREE.Uint32BufferAttribute(acc.idx, 1) : new THREE.Uint16BufferAttribute(acc.idx, 1));
     g.computeBoundingBox();
     g.computeBoundingSphere();
@@ -313,11 +326,11 @@ export function buildBuildings(doc: CampusDoc, surface: Surface) {
 function buildingMaterial() {
   const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85, metalness: 0 });
   patchMaterial(mat, {
-    vertexHeader: 'attribute vec4 aWall; attribute vec4 aStyle; attribute vec3 aCol; attribute float aTop; varying vec4 vWall; varying vec4 vStyle; varying vec3 vCol; varying vec3 vBwN; varying float vTop;',
-    vertexBegin: 'vWall = aWall; vStyle = aStyle; vCol = aCol; vTop = aTop;',
+    vertexHeader: 'attribute vec4 aWall; attribute vec4 aStyle; attribute vec3 aCol; attribute float aTop; attribute float aFx; varying vec4 vWall; varying vec4 vStyle; varying vec3 vCol; varying vec3 vBwN; varying float vTop; varying float vFx;',
+    vertexBegin: 'vWall = aWall; vStyle = aStyle; vCol = aCol; vTop = aTop; vFx = aFx;',
     vertexWorld: 'vBwN = normalize(mat3(modelMatrix) * objectNormal);',
     fragmentHeader: /* glsl */ `
-      varying vec4 vWall; varying vec4 vStyle; varying vec3 vCol; varying vec3 vBwN; varying float vTop;
+      varying vec4 vWall; varying vec4 vStyle; varying vec3 vCol; varying vec3 vBwN; varying float vTop; varying float vFx;
       uniform float uHour;
       float bwRough = 0.85, bwMetal = 0.0;
       vec3 bwEmit = vec3(0.0);
@@ -446,6 +459,58 @@ function buildingMaterial() {
             float on2 = step(hh, occupancy(use, uHour)) * wr * (1.0 - ac);
             bwEmit = mix(vec3(1.0, 0.78, 0.5), vec3(1.0, 0.9, 0.75), hh) * on2 * (0.6 + 0.4 * curtain) * uLamps;
             win = wr;
+          }
+          if (style > 6.5 && style < 7.5) {
+            // New Computer Science: orange-red brick with a soldier course at each floor; white-framed windows with
+            // a cross mullion and a white sill; per-wall: white fins between bays, a ribbon of wide windows below
+            float fxf = vFx;
+            bool fins = mod(fxf, 2.0) > 0.5, ribbon = mod(floor(fxf / 2.0), 2.0) > 0.5, blank = mod(floor(fxf / 4.0), 2.0) > 0.5;
+            float aaU = fwidth(u) * 1.2 + 0.01, aaV = fwidth(v) * 1.2 + 0.01;
+            vec2 bc = vec2(u / 0.205, v / 0.068);
+            bc.x += step(1.0, mod(floor(bc.y), 2.0)) * 0.5;
+            vec2 bf = abs(fract(bc) - 0.5);
+            float mortar = smoothstep(0.42, 0.48, max(bf.x, bf.y)) * smoothstep(30.0, 5.0, dist);
+            vec3 brk = vec3(0.34, 0.115, 0.065) * (0.85 + 0.3 * bwHash(floor(bc) + seed)) * (1.0 + mortar * 0.7);
+            float fv = mod(v, fh), fi = floor(v / fh);
+            float soldier = smoothstep(fh - 0.3 - aaV, fh - 0.3 + aaV, fv) * (1.0 - smoothstep(fh - 0.08 - aaV, fh - 0.08 + aaV, fv));
+            brk *= 1.0 - soldier * 0.14;
+            float coping = smoothstep(vTop - 0.35 - aaV, vTop - 0.35 + aaV, v);
+            float cW = 3.4, nC = max(floor((L - 1.6) / cW), 0.0), uS = (L - nC * cW) * 0.5;
+            float cu2 = (u - uS) / cW, ci = floor(cu2), cf = fract(cu2);
+            float inC = step(0.0, cu2) * step(cu2, nC) * step(1.0, nC);
+            bool rib = ribbon && fi < 0.5;
+            float ww2 = rib ? 0.86 : 0.48, y0 = rib ? 0.1 : 0.3, y1 = rib ? 0.74 : 0.7;
+            float aaC = clamp(fwidth(cu2) * 1.5, 0.0, 0.5), aaF = clamp(fwidth(fv / fh) * 1.5, 0.0, 0.5);
+            float wx2 = smoothstep(0.5 - ww2 * 0.5 - aaC, 0.5 - ww2 * 0.5 + aaC, cf) * smoothstep(0.5 + ww2 * 0.5 + aaC, 0.5 + ww2 * 0.5 - aaC, cf);
+            float wf = fv / fh;
+            float wy2 = smoothstep(y0 - aaF, y0 + aaF, wf) * smoothstep(y1 + aaF, y1 - aaF, wf);
+            float okF = step(fi + 0.5, floor((vTop - 0.6) / fh)) * (blank ? 0.0 : 1.0);
+            float wn = wx2 * wy2 * inC * okF;
+            float lw = ww2 * cW, lu = (cf - (0.5 - ww2 * 0.5)) * cW;
+            float lh = (y1 - y0) * fh, lv = (wf - y0) * fh;
+            float frame = max(max(1.0 - step(0.07, lu), step(lw - 0.07, lu)), max(1.0 - step(0.07, lv), step(lh - 0.07, lv)));
+            frame = max(frame, max(smoothstep(0.035, 0.0, abs(lu - lw * 0.5)), smoothstep(0.035, 0.0, abs(lv - lh * 0.55))));
+            if (rib) frame = max(frame, smoothstep(0.035, 0.0, abs(fract(lu / 1.45) - 0.5) * 1.45 - 0.69));
+            float sill = wx2 * inC * okF * step(y0 * fh - 0.1, fv) * step(fv, y0 * fh);
+            float hs = bwHash(vec2(ci + seed * 97.0, fi + seed * 31.0));
+            vec3 gl = mix(vec3(0.05, 0.065, 0.075), vec3(0.09, 0.1, 0.11), hs);
+            gl = mix(gl, vec3(0.5, 0.5, 0.48), step(0.6, hs) * step(lh * (0.35 + 0.5 * fract(hs * 7.0)), lv)); // blinds down from the head
+            vec3 whiteC = vec3(0.78, 0.78, 0.76);
+            float finM = 0.0;
+            if (fins) finM = (1.0 - smoothstep(0.11 - aaU, 0.11 + aaU, min(cf, 1.0 - cf) * cW)) * inC * step(0.4, v) * (1.0 - coping);
+            vec3 cc = mix(brk, whiteC, max(finM, sill));
+            cc = mix(cc, mix(gl, whiteC, frame), wn);
+            cc = mix(cc, vec3(0.62, 0.63, 0.64), coping);
+            cc *= 0.82 + 0.18 * smoothstep(0.0, 1.2, v);
+            col = cc;
+            win = wn * (1.0 - frame);
+            bwRough = mix(mix(0.88, 0.4, max(finM, coping)), mix(0.05, 0.4, frame), wn);
+            bwEmit = vec3(0.92, 0.94, 0.95) * step(hs, occupancy(use, uHour)) * win * uLamps;
+          } else if (style > 7.5) {
+            // louvred metal: grey ribs, no windows
+            float fr = abs(fract(v / 0.15) - 0.5);
+            col = vec3(0.42, 0.43, 0.44) * (0.72 + 0.28 * smoothstep(0.05, 0.25, fr)) * (0.95 + 0.08 * n1);
+            win = 0.0; bwRough = 0.5; bwEmit = vec3(0.0);
           }
           // wet walls darken a little
           col *= mix(1.0, 0.85, uWet * (1.0 - win));
