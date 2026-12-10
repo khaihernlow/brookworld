@@ -90,13 +90,15 @@ async function main() {
   weather.start();
 
   // live campus buses
-  const buses = new BusLayer(eng.surface, campus.doc.extent, root);
+  const roads = campus.doc.lines.filter((l) => l.k === 'road' && !l.tunnel).map((l) => l.p);
+  const buses = new BusLayer(eng.surface, campus.doc.extent, root, roads);
   eng.scene.add(buses.group);
   eng.layers.push(buses);
   const busCard = (b: BusInfo, x: number, y: number) => {
     const r = b.route;
     const lines: string[] = [];
     lines.push(`Bus ${b.id}${b.capacity ? ` · ${b.load} of ${b.capacity} aboard` : ''}`);
+    if (b.atStop !== null) lines.push(`At ${buses.stopName(b.atStop)}`);
     for (const e of b.etas.slice(0, 3)) lines.push(`${buses.stopName(e.stopID)} · ${e.minutes <= 0 ? 'now' : `${e.minutes} min`}${e.time ? ` (${e.time})` : ''}`);
     const ago = Math.max(0, Math.round((Date.now() - b.receiveTime) / 1000));
     lines.push(`Reported ${ago < 60 ? `${ago} s` : `${Math.round(ago / 60)} min`} ago · ETA Spot`);
@@ -118,6 +120,12 @@ async function main() {
     ray.setFromCamera(new THREE.Vector2(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1), eng.camera);
     const bus = buses.pick(ray);
     if (bus) { busCard(bus, e.clientX, e.clientY); return; }
+    const stop = buses.pickStop(ray);
+    if (stop) {
+      const lines = stop.arrivals.slice(0, 5).map((a) => `${a.route.name} · ${a.minutes <= 0 ? 'arriving' : `${a.minutes} min`}${a.time ? ` (${a.time})` : ''}`);
+      hud.showCard(e.clientX, e.clientY, stop.stop.name, lines.length ? lines : ['No buses due in the next few stops']);
+      return;
+    }
     const p = eng.pick(e.clientX, e.clientY);
     if (!p) { hud.hideCard(); return; }
     const b = p.building;
@@ -175,7 +183,7 @@ async function main() {
   eng.frame();
   eng.start();
   hud.ready();
-  (window as unknown as { bw: unknown }).bw = { engine: eng, clock, weather, U };
+  (window as unknown as { bw: unknown }).bw = { engine: eng, clock, weather, U, buses };
 }
 
 main();
