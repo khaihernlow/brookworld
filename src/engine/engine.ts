@@ -30,9 +30,9 @@ export function detectTier(renderer: THREE.WebGLRenderer): Tier {
   const q = new URLSearchParams(location.search).get('q');
   const name: Tier['name'] = q === 'low' || q === 'medium' || q === 'high' ? q : (coarse && small) || mobileGpu ? 'low' : weak ? 'medium' : 'high';
   const dpr = window.devicePixelRatio || 1;
-  if (name === 'high') return { name, pixelRatio: Math.min(dpr, 2), shadowSize: 4096, ao: 'full', meshRes: 4, maskRes: 1, treeNear: 480, treeKeep: 1, precip: 9000, envSize: 64 };
-  if (name === 'medium') return { name, pixelRatio: Math.min(dpr, 1.5), shadowSize: 2048, ao: 'half', meshRes: 4, maskRes: 1.25, treeNear: 340, treeKeep: 1, precip: 6000, envSize: 48 };
-  return { name, pixelRatio: Math.min(dpr, 2) * 0.75, shadowSize: 2048, ao: 'off', meshRes: 6, maskRes: 2, treeNear: 220, treeKeep: 0.55, precip: 3000, envSize: 32 };
+  if (name === 'high') return { name, pixelRatio: Math.min(dpr, 2), shadowSize: 4096, ao: 'full', meshRes: 4, maskRes: 1, treeNear: 170, treeKeep: 1, precip: 9000, envSize: 64 };
+  if (name === 'medium') return { name, pixelRatio: Math.min(dpr, 1.5), shadowSize: 2048, ao: 'half', meshRes: 4, maskRes: 1.25, treeNear: 130, treeKeep: 1, precip: 6000, envSize: 48 };
+  return { name, pixelRatio: Math.min(dpr, 2) * 0.75, shadowSize: 2048, ao: 'off', meshRes: 6, maskRes: 2, treeNear: 85, treeKeep: 0.55, precip: 3000, envSize: 32 };
 }
 
 export interface Pick { building: Building; point: THREE.Vector3 }
@@ -91,7 +91,7 @@ export class Engine {
     const b = buildBuildings(doc, this.surface);
     this.chunks = b.chunks;
     this.scene.add(b.group);
-    this.trees = new TreeSystem(trees, this.surface, { nearDist: this.tier.treeNear, keep: this.tier.treeKeep, extent: doc.extent });
+    this.trees = new TreeSystem(trees, this.surface, { nearDist: this.tier.treeNear, keep: this.tier.treeKeep, extent: doc.extent, detail: this.tier.name === 'high' ? 4 : 3, capacity: 3500 });
     this.scene.add(this.trees.group);
     this.lampMesh = this.buildLamps(g.lamps);
     this.scene.add(this.lampMesh);
@@ -117,32 +117,49 @@ export class Engine {
     this.renderer.compile(this.scene, this.camera);
   }
 
+  /**
+   * Campus lamp posts, as photographed around Roth Pond: a concrete footing, a white round pole, a milky
+   * cylindrical lamp with a flat white cap. Only the lamp glows.
+   */
   private buildLamps(lamps: [number, number][]) {
-    // a pole and a head; only the head is lit
-    const pole = new THREE.CylinderGeometry(0.07, 0.1, 5.6, 5, 1, true).translate(0, 2.8, 0);
-    const head = new THREE.CylinderGeometry(0.28, 0.12, 0.3, 8).translate(0, 5.7, 0);
-    const pos = [...(pole.attributes.position.array as Float32Array), ...(head.attributes.position.array as Float32Array)];
-    const nrm = [...(pole.attributes.normal.array as Float32Array), ...(head.attributes.normal.array as Float32Array)];
-    const isHead = [...new Array(pole.attributes.position.count).fill(0), ...new Array(head.attributes.position.count).fill(1)];
-    const pi = pole.index!.array, hi = head.index!.array;
-    const idx = [...pi, ...Array.from(hi, (v) => v + pole.attributes.position.count)];
+    const parts: THREE.BufferGeometry[] = [];
+    const add = (g: THREE.BufferGeometry, color: string, glow: number) => {
+      const c = new THREE.Color(color), n = g.attributes.position.count;
+      const col = new Float32Array(n * 3), k = new Float32Array(n).fill(glow);
+      for (let i = 0; i < n; i++) col.set([c.r, c.g, c.b], i * 3);
+      g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+      g.setAttribute('aHead', new THREE.BufferAttribute(k, 1));
+      g.deleteAttribute('uv');
+      parts.push(g.index ? g.toNonIndexed() : g);
+    };
+    add(new THREE.BoxGeometry(0.5, 0.25, 0.5).translate(0, 0.08, 0), '#a39d93', 0);                  // footing
+    add(new THREE.CylinderGeometry(0.11, 0.13, 0.35, 10).translate(0, 0.35, 0), '#d8d8d4', 0);       // base collar
+    add(new THREE.CylinderGeometry(0.06, 0.07, 4.4, 10).translate(0, 2.55, 0), '#e2e2de', 0);        // pole
+    add(new THREE.CylinderGeometry(0.15, 0.15, 0.05, 14).translate(0, 4.75, 0), '#d0d0cc', 0);       // collar under the lamp
+    add(new THREE.CylinderGeometry(0.17, 0.15, 0.42, 16).translate(0, 4.99, 0), '#f4f1e8', 1);       // lamp housing
+    add(new THREE.CylinderGeometry(0.3, 0.33, 0.07, 18).translate(0, 5.24, 0), '#ececea', 0);        // cap
+    add(new THREE.CylinderGeometry(0.03, 0.05, 0.12, 8).translate(0, 5.33, 0), '#d6d6d2', 0);        // finial
     const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-    geo.setAttribute('normal', new THREE.Float32BufferAttribute(nrm, 3));
-    geo.setAttribute('aHead', new THREE.Float32BufferAttribute(isHead, 1));
-    geo.setIndex(idx);
-    const mat = new THREE.MeshStandardMaterial({ color: 0x2a2c2e, roughness: 0.5, metalness: 0.6 });
+    for (const name of ['position', 'normal', 'color', 'aHead']) {
+      const arrs = parts.map((g) => g.getAttribute(name).array as Float32Array);
+      const size = parts[0].getAttribute(name).itemSize;
+      const total = arrs.reduce((t, a) => t + a.length, 0), m = new Float32Array(total);
+      let o = 0;
+      for (const a of arrs) { m.set(a, o); o += a.length; }
+      geo.setAttribute(name, new THREE.BufferAttribute(m, size));
+    }
+    const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.55, metalness: 0.1 });
     patchMaterial(mat, {
       vertexHeader: 'attribute float aHead; varying float vHead;',
       vertexBegin: 'vHead = aHead;',
       fragmentHeader: 'varying float vHead;',
-      emissive: 'totalEmissiveRadiance += vec3(1.0, 0.88, 0.72) * vHead * uLamps * 1.6;',
+      emissive: 'totalEmissiveRadiance += vec3(1.0, 0.9, 0.76) * vHead * (0.04 + uLamps * 2.2);',
     }, 'lamp');
     const m = new THREE.InstancedMesh(geo, mat, lamps.length);
     const mtx = new THREE.Matrix4();
     lamps.forEach(([x, z], i) => { mtx.makeTranslation(x, this.surface.at(x, z), z); m.setMatrixAt(i, mtx); });
     m.computeBoundingSphere();
-    m.castShadow = false;
+    m.castShadow = true;
     return m;
   }
 

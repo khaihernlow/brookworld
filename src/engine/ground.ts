@@ -215,15 +215,16 @@ const GROUND_FRAG_COLOR = /* glsl */ `
   float slope = 1.0 - vBwNormal.y;
 
   // natural ground (unmapped): rough grass and leaf litter, varying at a few scales
-  vec3 dormant = vec3(0.12, 0.125, 0.07);
+  vec3 dormant = vec3(0.075, 0.105, 0.045);
   vec3 summer = vec3(0.085, 0.13, 0.045);
   vec3 grassC = mix(dormant, summer, uLeaf) * (0.8 + 0.4 * n2) * (0.85 + 0.3 * n3);
   grassC = mix(grassC, vec3(0.19, 0.14, 0.07), uAutumn * 0.3);
   vec3 litter = vec3(0.13, 0.095, 0.06) * (0.75 + 0.5 * n1) * (0.85 + 0.3 * n3);
-  vec3 col = mix(grassC * 0.92, litter, smoothstep(0.35, 0.75, n4 + n2 * 0.3));
+  // mostly grass (Long Island lawns stay green into December), with drifts of fallen leaves
+  vec3 col = mix(grassC * 0.95, litter, smoothstep(0.62, 0.88, n4 + n2 * 0.3) * 0.85);
   float rough = 0.95;
   // lawns are greener and even, mown in stripes close up
-  vec3 lawnC = mix(vec3(0.1, 0.13, 0.06), vec3(0.075, 0.15, 0.04), uLeaf) * (0.88 + 0.2 * n2);
+  vec3 lawnC = mix(vec3(0.07, 0.115, 0.042), vec3(0.075, 0.15, 0.04), uLeaf) * (0.88 + 0.2 * n2);
   float stripes = step(0.5, fract((xz.x * 0.8 + xz.y * 0.6) / 6.0));
   lawnC *= 1.0 + (stripes - 0.5) * 0.08 * uLeaf * smoothstep(250.0, 40.0, dist);
   col = mix(col, lawnC, lawn);

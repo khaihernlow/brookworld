@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { Trees } from '../data/campus.ts';
 import type { Surface } from './ground.ts';
 import { NOISE_GLSL, U, patchMaterial } from './shared.ts';
+import { BranchTrees } from './branchTrees.ts';
 
 /**
  * Trees where the LiDAR found crowns, at their measured height and spread. The survey flew leaf-off, so crowns
@@ -139,10 +140,11 @@ const TREE_COLOR = /* glsl */ `
 
 export class TreeSystem {
   readonly group = new THREE.Group();
-  private nearMeshes: { mesh: THREE.Mesh; cx: number; cz: number }[] = [];
   private uniforms = { uNearDist: { value: 420 } };
 
-  constructor(trees: Trees, surface: Surface, opts: { nearDist: number; keep: number; extent: number[] }) {
+  private branches!: BranchTrees;
+
+  constructor(trees: Trees, surface: Surface, opts: { nearDist: number; keep: number; extent: number[]; capacity?: number; detail?: number }) {
     this.group.name = 'trees';
     this.uniforms.uNearDist.value = opts.nearDist;
     const nearGeo = unitGeometry(true);
@@ -200,12 +202,19 @@ export class TreeSystem {
     this.farMat = this.material(false);
     this.nearDepth = this.depthMaterial(true);
     this.farDepth = this.depthMaterial(false);
-    for (const ids of cells.values()) {
-      const m = mkMesh(nearGeo, ids, true);
-      this.nearMeshes.push(m);
-      this.group.add(m.mesh);
-    }
+    void nearGeo; void cells;
     const far = mkMesh(farGeo, all, false);
+    // near the camera: trees with trunks, limbs and twigs (branchTrees.ts); the far mesh hides them
+    const fp = (far.mesh.geometry as THREE.InstancedBufferGeometry).getAttribute('iPos') as THREE.InstancedBufferAttribute;
+    const fs = (far.mesh.geometry as THREE.InstancedBufferGeometry).getAttribute('iShape') as THREE.InstancedBufferAttribute;
+    const n = fp.count;
+    const bd = { x: new Float32Array(n), y: new Float32Array(n), z: new Float32Array(n), h: new Float32Array(n), r: new Float32Array(n), seed: new Float32Array(n), ever: new Uint8Array(n), count: n };
+    for (let i = 0; i < n; i++) {
+      bd.x[i] = fp.getX(i); bd.y[i] = fp.getY(i); bd.z[i] = fp.getZ(i);
+      bd.h[i] = fs.getX(i); bd.r[i] = fs.getY(i); bd.seed[i] = fs.getZ(i); bd.ever[i] = fs.getW(i);
+    }
+    this.branches = new BranchTrees(bd, opts.nearDist, opts.capacity ?? 3000, opts.detail ?? 4);
+    this.group.add(this.branches.group);
     far.mesh.frustumCulled = false;
     this.group.add(far.mesh);
   }
@@ -256,10 +265,6 @@ export class TreeSystem {
 
   /** Shows the detailed cells near the camera; the far mesh takes the rest. */
   update(camera: THREE.Camera) {
-    const near = this.uniforms.uNearDist.value + 200;
-    for (const n of this.nearMeshes) {
-      const d = Math.hypot(n.cx - camera.position.x, n.cz - camera.position.z);
-      n.mesh.visible = d < near;
-    }
+    this.branches.update(camera);
   }
 }

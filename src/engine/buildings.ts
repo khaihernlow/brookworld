@@ -9,7 +9,7 @@ import { patchMaterial } from './shared.ts';
  */
 
 // facade styles
-const S_PUNCHED = 0, S_RIBBON = 1, S_CURTAIN = 2, S_HOUSE = 3, S_PLAIN = 4, S_GARAGE = 5;
+const S_PUNCHED = 0, S_RIBBON = 1, S_CURTAIN = 2, S_HOUSE = 3, S_PLAIN = 4, S_GARAGE = 5, S_ROTH = 6;
 // uses, for when the lights are on
 const U_ACADEMIC = 0, U_DORM = 1, U_HOSPITAL = 2, U_HOUSE = 3, U_OTHER = 4;
 
@@ -17,6 +17,10 @@ const srgb = (hex: string | number) => new THREE.Color(hex as THREE.ColorReprese
 
 /** Buildings we know by name: their look on the real campus. */
 const LANDMARKS: [RegExp, { style: number; wall: string; roof?: string; floor?: number }][] = [
+  // Roth Quad (photographed 2026-12-10): brutalist dorms of board-formed concrete and dark brown brick
+  [/^(Mount|Hendrix|Gershwin|Whitman|Cardozo) College/i, { style: S_ROTH, wall: '#b8ab98', roof: '#58595c', floor: 3.0 }],
+  [/^Roth Cafe/i, { style: S_RIBBON, wall: '#b4a894', roof: '#5a5b5e', floor: 3.6 }],
+  [/Computer Science/i, { style: S_PUNCHED, wall: '#a4553a', roof: '#6b6c6f', floor: 4.2 }],
   [/Charles B\. Wang Center/i, { style: S_CURTAIN, wall: '#b9b2a6', roof: '#9a3b2b', floor: 4.5 }],
   [/Simons Center|Laufer Center|Medical and Research Translation|Center of Excellence in Wireless|Life Sciences|Bioengineering|Centers for Molecular/i, { style: S_CURTAIN, wall: '#c9cdd0', floor: 4.2 }],
   [/Computer Science|Frey Hall|Engineering|Innovation/i, { style: S_RIBBON, wall: '#b07a5a', floor: 4.0 }],
@@ -396,6 +400,53 @@ function buildingMaterial() {
           vec3 lc = (use > 0.5 && use < 1.5) || (use > 2.5 && use < 3.5) ? warm : cool;
           float flick = 0.75 + 0.25 * bwHash(vec2(colI + 11.0, floorI * 3.0 + seed));
           bwEmit = lc * on * flick * (1.0 - blinds * 0.5) * uLamps;
+          if (style > 5.5) {
+            // Roth Quad: board-formed concrete piers, floor slabs, plinth and fascia; dark brown brick panels;
+            // tall dark window columns with curtains and window air conditioners
+            float bayN = max(1.0, floor(L / 7.5 + 0.5));
+            float bw = L / bayN;
+            float ub = u - floor(u / bw) * bw;
+            float pierW = min(1.1, bw * 0.16);
+            float fi = floor(v / fh), fv = mod(v, fh);
+            float aaU = fwidth(u) * 1.2 + 0.01, aaV = fwidth(v) * 1.2 + 0.01;
+            float pier = max(1.0 - smoothstep(pierW - aaU, pierW + aaU, ub), smoothstep(L - pierW - aaU, L - pierW + aaU, u));
+            float band = smoothstep(fh - 0.42 - aaV, fh - 0.42 + aaV, fv);
+            float plinth = 1.0 - smoothstep(1.0 - aaV, 1.0 + aaV, v);
+            float fascia = smoothstep(vTop - 0.75 - aaV, vTop - 0.75 + aaV, v);
+            float concM = clamp(max(max(pier, band), max(plinth, fascia)), 0.0, 1.0);
+            float board = smoothstep(0.42, 0.5, abs(fract(u / 0.32) - 0.5)) * smoothstep(40.0, 6.0, dist);
+            float streak = bwNoise(vec2(u * 1.3, v * 0.08 + seed * 9.0));
+            vec3 conc = vec3(0.37, 0.335, 0.28) * (0.82 + 0.26 * streak) * (1.0 - board * 0.1);
+            conc *= 1.0 - 0.12 * smoothstep(0.55, 0.85, bwNoise(vec2(u * 0.6 + seed * 3.0, v * 1.4))); // water stains below sills
+            conc *= 0.8 + 0.2 * smoothstep(0.0, 2.0, v);
+            vec2 bc = vec2(u / 0.205, v / 0.068);
+            bc.x += step(1.0, mod(floor(bc.y), 2.0)) * 0.5;
+            vec2 bf = abs(fract(bc) - 0.5);
+            float mortar = smoothstep(0.42, 0.48, max(bf.x, bf.y)) * smoothstep(30.0, 5.0, dist);
+            vec3 brk = vec3(0.13, 0.112, 0.104) * (0.86 + 0.28 * bwHash(floor(bc) + seed)) * (1.0 + mortar * 0.45);
+            float wfield = bw - pierW;
+            float w0 = pierW + wfield * 0.5 - min(1.9, wfield * 0.45) * 0.5 + (bwHash(vec2(seed * 7.0, 1.0)) - 0.5) * wfield * 0.3, w1 = w0 + min(1.9, wfield * 0.45);
+            float wxx = smoothstep(w0 - aaU, w0 + aaU, ub) * (1.0 - smoothstep(w1 - aaU, w1 + aaU, ub));
+            float wyy2 = smoothstep(0.12 * fh - aaV, 0.12 * fh + aaV, fv) * (1.0 - smoothstep(fh - 0.65 - aaV, fh - 0.65 + aaV, fv));
+            float floorsOk = step(fi + 0.5, floor((vTop - 0.6) / fh)) * step(1.0, v);
+            float wr = wxx * wyy2 * floorsOk * (1.0 - concM);
+            float bayI = floor(u / bw);
+            float hh = bwHash(vec2(bayI + seed * 53.0, fi + seed * 17.0));
+            float wu = (ub - w0) / max(w1 - w0, 0.1), wv = (fv - 0.12 * fh) / max(fh - 0.65 - 0.12 * fh, 0.1);
+            float mull = smoothstep(0.03, 0.0, abs(wu - 0.5));
+            float curtain = step(0.35, hh) * step(wv, mix(0.55, 1.0, hh)) * step(0.0, wv) * step(wu, 0.5 + (hh - 0.5) * 0.6);
+            float folds = 0.82 + 0.18 * sin(wu * 70.0 + hh * 20.0);
+            vec3 g2 = mix(vec3(0.02, 0.022, 0.025), vec3(0.34, 0.33, 0.31) * folds, curtain * 0.75);
+            g2 = mix(g2, vec3(0.06, 0.055, 0.05), mull);
+            float ac = step(0.45, bwHash(vec2(bayI * 3.1 + seed, fi * 1.7))) * step(0.1, wu) * step(wu, 0.38) * step(0.0, wv) * step(wv, 0.17);
+            float grille = 0.85 + 0.15 * step(0.5, fract(wv * 60.0));
+            g2 = mix(g2, vec3(0.42, 0.42, 0.4) * grille, ac);
+            col = mix(mix(brk, conc, concM), g2, wr);
+            bwRough = mix(0.9, mix(0.06, 0.7, max(curtain, ac)), wr);
+            float on2 = step(hh, occupancy(use, uHour)) * wr * (1.0 - ac);
+            bwEmit = mix(vec3(1.0, 0.78, 0.5), vec3(1.0, 0.9, 0.75), hh) * on2 * (0.6 + 0.4 * curtain) * uLamps;
+            win = wr;
+          }
           // wet walls darken a little
           col *= mix(1.0, 0.85, uWet * (1.0 - win));
           diffuseColor.rgb = col;
