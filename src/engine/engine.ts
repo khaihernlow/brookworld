@@ -4,7 +4,7 @@ import { skyAt, localClock } from '../astro.ts';
 import { CENTER, TZ } from '../geo.ts';
 import { season, type WeatherReport } from '../live/weather.ts';
 import { buildBuildings, type BuildingChunk } from './buildings.ts';
-import { buildLandmarks } from './landmarks.ts';
+import { buildLandmarks, landmarkAreas } from './landmarks.ts';
 import { MapControls } from './controls.ts';
 import { buildGround, buildMarkings, buildWater, type Surface } from './ground.ts';
 import { Post } from './post.ts';
@@ -86,6 +86,9 @@ export class Engine {
     this.camera = new THREE.PerspectiveCamera(portrait ? 58 : 42, innerWidth / innerHeight, 0.5, 40000);
 
     const aniso = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
+    // paved courtyards of modelled landmarks join the ground's surfaces
+    const tmpSurface = { at: (x: number, z: number) => ground.at(x, z) } as unknown as Surface;
+    doc.areas.push(...landmarkAreas(doc, tmpSurface));
     const g = buildGround(doc, ground, { meshRes: this.tier.meshRes, maskRes: this.tier.maskRes, anisotropy: aniso });
     this.surface = g.surface;
     this.scene.add(g.group);

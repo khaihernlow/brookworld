@@ -31,7 +31,7 @@ export interface LandmarkSpec {
 // materials of the detail mesh (attribute aMat)
 const M = {
   glass: 1, alu: 2, wood: 3, timber: 4, panel: 5, louvre: 6, yellow: 7, recess: 8, door: 9, pavers: 10,
-  white: 11, rollup: 12, finGlass: 13, light: 14, darkMetal: 15,
+  white: 11, rollup: 12, finGlass: 13, light: 14, darkMetal: 15, pane: 16, brick: 17, coping: 18, bin: 19, recycle: 20,
 } as const;
 
 type Wall = number | [number, number];
@@ -114,6 +114,52 @@ export class Kit {
     g.applyMatrix4(basis);
     g.translate(c.x, c.y, c.z);
     this.add(g, mat);
+  }
+
+  /**
+   * A window on wall i: glass set just in front of the wall, a white frame, `cols` lites across divided by
+   * mullions, transoms at the given fractions of its height, and a white sill.
+   */
+  window(i: Wall, u0: number, u1: number, h0: number, h1: number, cols = 1, rows: number[] = [], sill = true) {
+    const f = 0.07, m = 0.05;
+    this.box(i, u0, u1, h0, h1, 0.0, 0.035, M.pane);
+    this.box(i, u0, u1, h0, h0 + f, 0.0, 0.08, M.white);
+    this.box(i, u0, u1, h1 - f, h1, 0.0, 0.08, M.white);
+    this.box(i, u0, u0 + f, h0, h1, 0.0, 0.08, M.white);
+    this.box(i, u1 - f, u1, h0, h1, 0.0, 0.08, M.white);
+    for (let c = 1; c < cols; c++) { const u = u0 + ((u1 - u0) * c) / cols; this.box(i, u - m / 2, u + m / 2, h0, h1, 0.0, 0.07, M.white); }
+    for (const r of rows) { const h = h0 + (h1 - h0) * r; this.box(i, u0, u1, h - m / 2, h + m / 2, 0.0, 0.07, M.white); }
+    if (sill) this.box(i, u0 - 0.06, u1 + 0.06, h0 - 0.12, h0, 0.0, 0.14, M.white);
+  }
+
+  /** A low wall along points (x, z) of the local frame, standing on the ground (planters), with an optional cap. */
+  curvedWall(pts: [number, number][], height: number, thick: number, mat: number, cap?: number) {
+    for (let s = 0; s + 1 < pts.length; s++) {
+      const [ax, az] = pts[s], [bx, bz] = pts[s + 1];
+      const len = Math.hypot(bx - ax, bz - az);
+      if (len < 0.01) continue;
+      const g0 = this.surface.at((ax + bx) / 2, (az + bz) / 2);
+      const make = (h0: number, h1: number, t: number, m: number) => {
+        const g = new THREE.BoxGeometry(len + 0.02, h1 - h0, t).toNonIndexed();
+        const uv = g.attributes.uv as THREE.BufferAttribute, nr = g.attributes.normal as THREE.BufferAttribute;
+        for (let k = 0; k < uv.count; k++) {
+          const sx = Math.abs(nr.getX(k)) > 0.5 ? t : len, sy = Math.abs(nr.getY(k)) > 0.5 ? t : h1 - h0;
+          uv.setXY(k, uv.getX(k) * sx, uv.getY(k) * sy);
+        }
+        g.rotateY(-Math.atan2(bz - az, bx - ax));
+        g.translate((ax + bx) / 2, g0 + (h0 + h1) / 2, (az + bz) / 2);
+        this.add(g, m);
+      };
+      make(-0.3, height, thick, mat);
+      if (cap !== undefined) make(height, height + 0.1, thick + 0.08, cap);
+    }
+  }
+
+  /** A point on wall i, in the local frame. */
+  at(i: Wall, u: number, o: number): [number, number] {
+    const e = this.edge(i);
+    const p = e.a.clone().addScaledVector(e.d, u).addScaledVector(e.out, o);
+    return [p.x, p.z];
   }
 
   /** An upright cylinder (bollards, posts) at (u, o) of wall i, standing on the ground. */
@@ -242,7 +288,25 @@ function detailMaterial() {
           dEmit = vec3(1.0, 0.9, 0.75) * (1.0 - max(fin, mull)) * uLamps * 0.5;
         }
         else if (id < 14.5) { c = vec3(0.9); dEmit = vec3(1.0, 0.95, 0.85) * (0.4 + uLamps * 4.0); }
-        else { c = vec3(0.17, 0.18, 0.19); dRough = 0.5; dMetal = 0.6; }
+        else if (id < 15.5) { c = vec3(0.17, 0.18, 0.19); dRough = 0.5; dMetal = 0.6; }
+        else if (id < 16.5) {
+          // a window pane: dark, glossy, catching the sky; some blinds down; lit after dark by who is in
+          float hh = bwHash(floor(vBwWorld.xz * 0.7) + floor(vBwWorld.y / 3.0) * 7.3);
+          c = mix(vec3(0.045, 0.06, 0.07), vec3(0.42, 0.42, 0.4), step(0.72, hh) * 0.8);
+          dRough = mix(0.04, 0.7, step(0.72, hh));
+          dEmit = vec3(0.95, 0.95, 0.92) * step(hh, 0.55) * uLamps * 0.8;
+        }
+        else if (id < 17.5) {
+          // brick, running bond, light mortar
+          vec2 bc = vec2(q.x / 0.205, q.y / 0.068); bc.x += step(1.0, mod(floor(bc.y), 2.0)) * 0.5;
+          vec2 bf = abs(fract(bc) - 0.5);
+          float mo = smoothstep(0.42, 0.48, max(bf.x, bf.y));
+          c = vec3(0.3, 0.11, 0.065) * (0.85 + 0.3 * bwHash(floor(bc))) * (1.0 + mo * 0.7);
+          dRough = 0.9;
+        }
+        else if (id < 18.5) { c = vec3(0.42, 0.4, 0.37) * (0.9 + 0.15 * nn); dRough = 0.85; }
+        else if (id < 19.5) { float sl = line(q.x, 0.06, 0.012); c = vec3(0.025, 0.027, 0.028) * (1.0 + sl); dRough = 0.5; dMetal = 0.4; }
+        else { float sl = line(q.x, 0.06, 0.012); c = vec3(0.03, 0.1, 0.32) * (1.0 + sl * 0.5); dRough = 0.45; dMetal = 0.3; }
         // snow settles on anything level; rain darkens
         diffuseColor.rgb = c * mix(1.0, 0.85, uWet);
       }`,
@@ -272,7 +336,8 @@ const NEW_CS: LandmarkSpec = {
   match: /^New Computer Science$/i,
   style: 7, partStyle: 8, wall: '#a4553a', roof: '#6d6e70', floor: 4.4,
   // the south block (edges 6-9) is the glass entrance tower facing Roth Pond; its walls are clad below
-  edges: { 6: FX_BLANK, 7: FX_BLANK, 8: FX_BLANK, 9: FX_BLANK, 20: FX_RIBBON, 16: FX_FINS, 15: FX_BLANK },
+  // walls laid out piece by piece from photographs are blank to the shader
+  edges: { 6: FX_BLANK, 7: FX_BLANK, 8: FX_BLANK, 9: FX_BLANK, 15: FX_BLANK, 16: FX_BLANK, 17: FX_BLANK, 18: FX_BLANK, 19: FX_BLANK, 20: FX_BLANK },
   build(k) {
     const top = k.b.y - k.b.g;           // main roof, above the base
     // ---- the entrance tower: the block on the south side, facing Roth Pond. Its south face is edges 7-8
@@ -312,13 +377,55 @@ const NEW_CS: LandmarkSpec = {
     for (let u = 3.1; u < 30.1; u += 3.6) k.box(0, u, u + 0.08, 9.2, 10.6, 0.06, 0.95, M.alu);
     k.text(0, 'NEW COMPUTER SCIENCE', 12.0, top - 1.75, 0.62, 0.05, 'steel');
     k.box(0, 31.0, 33.6, 0, top + 0.2, -0.2, 0.18, M.glass);
-    // ---- the courtyard side of the south wing (edge 16): the glass stair slot with its door at the corner
-    k.box(16, 24.0, 26.4, 0, top + 0.2, -0.2, 0.18, M.glass);
-    k.box(16, 24.2, 26.2, 0, 2.6, 0.18, 0.22, M.door);
-    // ---- the south wing's east end (edge 15, 14.5 m): grey metal-panel cladding with a projecting box window
-    k.box(15, -0.1, 14.6, 0.3, top + 0.1, 0, 0.14, M.panel);
-    k.box(15, 5.2, 8.6, 5.6, 8.4, 0.14, 0.85, M.alu);
-    k.box(15, 5.35, 8.45, 5.75, 8.25, 0.85, 0.88, M.glass);
+    // ================= the courtyard (photographs 120-129) =================
+    // ---- east facade (edge 20, 49.3 m, running north from the notch): a ground floor of wide white-framed
+    // windows under a white band; four-pane windows above, each with a thin white rod beside it; two projecting
+    // full-height glass bays
+    const bays: [number, number][] = [[16.0, 17.9], [32.5, 34.4]];
+    const inBay = (u0: number, u1: number) => bays.some(([b0, b1]) => u1 > b0 - 0.3 && u0 < b1 + 0.3);
+    for (const [b0, b1] of bays) {
+      k.box(20, b0, b1, 0, top - 0.3, 0, 0.65, M.glass);
+      k.box(20, b0 - 0.05, b1 + 0.05, top - 0.3, top - 0.1, 0, 0.7, M.alu);
+    }
+    for (let u = 1.0; u + 2.9 <= 48.4; u += 3.05) if (!inBay(u, u + 2.9)) k.window(20, u, u + 2.9, 0.7, 3.0, 2, [0.78], false);
+    k.box(20, 0.8, 48.5, 0.56, 0.7, 0, 0.12, M.white);
+    for (const [s0, s1] of [[0.8, 15.7], [18.2, 32.2], [34.7, 48.5]] as [number, number][]) k.box(20, s0, s1, 3.05, 3.75, 0, 0.06, M.white);
+    for (let u = 1.8; u + 1.7 <= 48; u += 3.2) {
+      if (inBay(u, u + 1.7)) continue;
+      k.window(20, u, u + 1.7, 5.0, 6.9, 2, [0.5]);
+      k.window(20, u, u + 1.7, 9.4, 11.3, 2, [0.5]);
+      k.box(20, u + 1.95, u + 2.0, 4.0, 12.6, 0, 0.06, M.white);
+    }
+    // ---- the notch where the wings meet (edges 17-19): the glass stair slot, its door facing the courtyard
+    for (const e of [17, 18, 19]) k.box(e, -0.05, k.edge(e).len + 0.05, 0, top + 0.2, -0.05, 0.15, M.glass);
+    k.box(17, 0.25, 1.55, 0, 2.4, 0.15, 0.2, M.door);
+    // ---- the south wing's courtyard face (edge 16, 27.7 m, from its east end): wrap-around corner windows at the
+    // east end; then tall narrow windows in two rows, each with its own white fin; blank brick above
+    k.window(16, 0.25, 2.3, 0.8, 3.4, 1, [0.33, 0.66]);
+    k.window(16, 0.25, 2.3, 5.2, 7.8, 1, [0.5]);
+    for (let u = 4.2; u + 1.25 < 26.0; u += 3.4) {
+      k.window(16, u, u + 1.25, 0.8, 3.2, 2, [0.4, 0.72]);
+      k.window(16, u + 0.15, u + 1.1, 5.4, 7.4, 1, [0.55]);
+      k.box(16, u + 1.45, u + 1.61, 0.5, 8.6, 0, 0.22, M.white);
+    }
+    // ---- the south wing's east end (edge 15, 14.5 m, from the south): grey metal-panel cladding with a projecting
+    // box window; brick at the north end with the other half of the corner windows
+    k.box(15, -0.1, 9.8, 0.3, top + 0.1, 0, 0.14, M.panel);
+    k.box(15, 4.0, 7.4, 5.6, 8.4, 0.14, 0.85, M.alu);
+    k.box(15, 4.15, 7.25, 5.75, 8.25, 0.85, 0.88, M.glass);
+    k.window(15, 12.2, 14.25, 0.8, 3.4, 1, [0.33, 0.66]);
+    k.window(15, 12.2, 14.25, 5.2, 7.8, 1, [0.5]);
+    // ---- the courtyard: a curved brick planter wall with a concrete cap in front of the planting bed along the
+    // east facade, a round tree bed in the pavers, and the blue and black bins by the stair door
+    const curve: [number, number][] = [];
+    for (let u = 4; u <= 44; u += 1.5) curve.push(k.at(20, u, 7.0 + 1.3 * Math.sin(((u - 4) / 40) * Math.PI)));
+    k.curvedWall(curve, 0.55, 0.3, M.brick, M.coping);
+    const ring: [number, number][] = [];
+    const [cx, cz] = k.at(20, 24, 12.5);
+    for (let t = 0; t <= 24; t++) ring.push([cx + Math.cos((t / 24) * Math.PI * 2) * 2.1, cz + Math.sin((t / 24) * Math.PI * 2) * 2.1]);
+    k.curvedWall(ring, 0.3, 0.25, M.coping);
+    k.post(20, 1.4, 2.3, 0.3, 0.95, M.recycle);
+    k.post(20, 2.15, 2.3, 0.3, 0.95, M.bin);
     // ---- the north end, facing the parking lot (edge 22, 15.6 m): the loading dock under the brick
     k.box(22, 1.5, 13.5, 0, 4.4, 0, 0.05, M.recess);
     k.box(22, 1.3, 13.7, 4.4, 4.75, 0, 0.6, M.darkMetal);
@@ -335,6 +442,27 @@ const NEW_CS: LandmarkSpec = {
 };
 
 export const LANDMARK_SPECS: LandmarkSpec[] = [NEW_CS];
+
+/** Paved courtyards and the like, drawn into the ground layer (local-frame rings). */
+const AREAS: { match: RegExp; areas: (k: Kit) => { k: string; r: number[] }[] }[] = [
+  {
+    match: /^New Computer Science$/i,
+    // the courtyard's pavers: up to the stair door and along the south wing, the planting bed left out
+    areas: (k) => [{ k: 'plaza', r: [
+      ...k.at(20, 44, 7.4), ...k.at(20, 4, 7.4), ...k.at(20, 4, 0.3), ...k.at(20, 0.3, 0.3),
+      ...k.at(16, 26.6, 0.3), ...k.at(16, 0.8, 0.3), -17.5, 140.0, -17.5, 90.0,
+    ] }],
+  },
+];
+
+export function landmarkAreas(doc: CampusDoc, surface: Surface) {
+  const out: { k: string; r: number[] }[] = [];
+  for (const b of doc.buildings) {
+    const a = b.n ? AREAS.find((x) => x.match.test(b.n!)) : undefined;
+    if (a) out.push(...a.areas(new Kit(b, surface)));
+  }
+  return out;
+}
 
 export function landmarkFor(b: Building): LandmarkSpec | undefined {
   return b.n ? LANDMARK_SPECS.find((s) => s.match.test(b.n!)) : undefined;

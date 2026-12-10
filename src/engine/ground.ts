@@ -234,10 +234,12 @@ const GROUND_FRAG_COLOR = /* glsl */ `
   col = mix(col, vec3(0.36, 0.11, 0.07) * (0.92 + 0.12 * n3), track); rough = mix(rough, 0.8, track);
   col = mix(col, vec3(0.42, 0.38, 0.3) * (0.85 + 0.25 * n3), sand);
   col = mix(col, vec3(0.2, 0.19, 0.17) * (0.7 + 0.5 * n3), ballast);
-  // concrete paving: slabs with joints
-  vec2 slab = abs(fract(xz / 1.6) - 0.5);
-  float joint = smoothstep(0.485, 0.497, max(slab.x, slab.y)) * smoothstep(120.0, 20.0, dist);
-  vec3 paveC = vec3(0.37, 0.355, 0.33) * (0.9 + 0.16 * n1) * (1.0 - joint * 0.35);
+  // paving: grey concrete pavers in running bond, as in the campus courtyards
+  vec2 pv = xz / vec2(0.2, 0.1);
+  pv.x += step(1.0, mod(floor(pv.y), 2.0)) * 0.5;
+  vec2 pf = abs(fract(pv) - 0.5);
+  float joint = smoothstep(0.4, 0.47, max(pf.x * 0.5 + 0.25, pf.y)) * smoothstep(60.0, 8.0, dist);
+  vec3 paveC = vec3(0.33, 0.32, 0.3) * (0.88 + 0.2 * bwHash(floor(pv))) * (0.92 + 0.12 * n1) * (1.0 - joint * 0.35);
   col = mix(col, paveC, paving); rough = mix(rough, 0.82, paving);
   // asphalt: aggregate speckle, patches, the odd crack
   float crack = smoothstep(0.03, 0.0, abs(bwNoise(xz * 0.35) - 0.5)) * smoothstep(80.0, 15.0, dist);
