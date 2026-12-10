@@ -1,0 +1,11 @@
+{
+  "id": "stony-brook",
+  "name": "Stony Brook University",
+  "title": "BrookWorld",
+  "tz": "America/New_York",
+  "center": { "lat": 40.9140, "lon": -73.1230 },
+  "bounds": { "south": 40.8930, "west": -73.1400, "north": 40.9280, "east": -73.1000 },
+  "weather": { "lat": 40.9140, "lon": -73.1230, "nwsStation": "KISP" },
+  "lidarSurvey": "2024",
+  "lidar": "https://s3-us-west-2.amazonaws.com/usgs-lidar-public/USGS_LPC_NY_LongIsland_Z18_2014_LAS_2015"
+}

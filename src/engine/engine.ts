@@ -1,0 +1,268 @@
+import * as THREE from 'three';
+import type { Building, CampusDoc, Heightfield, Trees } from '../data/campus.ts';
+import { skyAt, localClock } from '../astro.ts';
+import { CENTER, TZ } from '../geo.ts';
+import { season, type WeatherReport } from '../live/weather.ts';
+import { buildBuildings, type BuildingChunk } from './buildings.ts';
+import { MapControls } from './controls.ts';
+import { buildGround, buildMarkings, buildWater, type Surface } from './ground.ts';
+import { Post } from './post.ts';
+import { Precipitation } from './precip.ts';
+import { U, patchMaterial, smooth } from './shared.ts';
+import { SkySystem } from './sky.ts';
+import { TreeSystem } from './trees.ts';
+
+export interface Tier {
+  name: 'high' | 'medium' | 'low';
+  pixelRatio: number; shadowSize: number; ao: 'full' | 'half' | 'off';
+  meshRes: number; maskRes: number; treeNear: number; treeKeep: number; precip: number; envSize: number;
+}
+
+/** How much this device can do, judged from its GPU, screen and pointer; the frame loop refines the resolution. */
+export function detectTier(renderer: THREE.WebGLRenderer): Tier {
+  const gl = renderer.getContext();
+  const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+  const gpu = (dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER)) as string;
+  const coarse = matchMedia('(pointer: coarse)').matches;
+  const small = Math.min(screen.width, screen.height) < 820;
+  const mobileGpu = /Mali|Adreno|PowerVR|Apple GPU|Apple M\d|SwiftShader|llvmpipe/i.test(gpu) && coarse;
+  const weak = /Intel|UHD|Iris|SwiftShader|llvmpipe|Mali-G[0-5]|Adreno \(TM\) [0-5]/i.test(gpu);
+  const q = new URLSearchParams(location.search).get('q');
+  const name: Tier['name'] = q === 'low' || q === 'medium' || q === 'high' ? q : (coarse && small) || mobileGpu ? 'low' : weak ? 'medium' : 'high';
+  const dpr = window.devicePixelRatio || 1;
+  if (name === 'high') return { name, pixelRatio: Math.min(dpr, 2), shadowSize: 4096, ao: 'full', meshRes: 4, maskRes: 1, treeNear: 480, treeKeep: 1, precip: 9000, envSize: 64 };
+  if (name === 'medium') return { name, pixelRatio: Math.min(dpr, 1.5), shadowSize: 2048, ao: 'half', meshRes: 4, maskRes: 1.25, treeNear: 340, treeKeep: 1, precip: 6000, envSize: 48 };
+  return { name, pixelRatio: Math.min(dpr, 2) * 0.75, shadowSize: 2048, ao: 'off', meshRes: 6, maskRes: 2, treeNear: 220, treeKeep: 0.55, precip: 3000, envSize: 32 };
+}
+
+export interface Pick { building: Building; point: THREE.Vector3 }
+
+export class Engine {
+  readonly renderer: THREE.WebGLRenderer;
+  readonly scene = new THREE.Scene();
+  readonly camera: THREE.PerspectiveCamera;
+  readonly controls: MapControls;
+  readonly tier: Tier;
+  readonly surface: Surface;
+  private sky: SkySystem;
+  private post: Post;
+  private trees: TreeSystem;
+  private precip: Precipitation;
+  private chunks: BuildingChunk[];
+  private lampMesh: THREE.InstancedMesh;
+  private lastT = performance.now();
+  private lastSim = 0;
+  private renderScale = 1;
+  private frameTimes: number[] = [];
+  private lastAdapt = 0;
+  private shadowDirty = true;
+  private lastShadow = 0;
+  private lastLight = new THREE.Vector3();
+  simMs = Date.now();
+  weather: WeatherReport | null = null;
+  /** Runs first each frame: sets simMs and weather; returns true after a time jump. */
+  onBeforeFrame?: (dt: number) => boolean;
+  onFrame?: (dt: number) => void;
+  fps = 60;
+
+  constructor(private canvas: HTMLCanvasElement, private doc: CampusDoc, ground: Heightfield, trees: Trees) {
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance', stencil: false, depth: true, alpha: false });
+    this.tier = detectTier(this.renderer);
+    this.renderer.setPixelRatio(this.tier.pixelRatio);
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.NoToneMapping;
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    this.renderer.shadowMap.autoUpdate = false;
+
+    const portrait = innerHeight > innerWidth;
+    this.camera = new THREE.PerspectiveCamera(portrait ? 58 : 42, innerWidth / innerHeight, 0.5, 40000);
+
+    const aniso = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
+    const g = buildGround(doc, ground, { meshRes: this.tier.meshRes, maskRes: this.tier.maskRes, anisotropy: aniso });
+    this.surface = g.surface;
+    this.scene.add(g.group);
+    this.scene.add(buildMarkings(doc, this.surface));
+    this.scene.add(buildWater(doc));
+    const b = buildBuildings(doc, this.surface);
+    this.chunks = b.chunks;
+    this.scene.add(b.group);
+    this.trees = new TreeSystem(trees, this.surface, { nearDist: this.tier.treeNear, keep: this.tier.treeKeep, extent: doc.extent });
+    this.scene.add(this.trees.group);
+    this.lampMesh = this.buildLamps(g.lamps);
+    this.scene.add(this.lampMesh);
+    this.precip = new Precipitation(this.tier.precip);
+    this.scene.add(this.precip.group);
+
+    this.sky = new SkySystem(this.renderer, this.scene, this.tier.envSize);
+    const sh = this.sky.sun.shadow;
+    sh.mapSize.set(this.tier.shadowSize, this.tier.shadowSize);
+    sh.bias = -0.0004;
+    sh.normalBias = 0.5;
+    sh.radius = 2;
+    sh.camera.near = 10;
+    sh.camera.far = 6000;
+
+    this.controls = new MapControls(this.camera, canvas, (x, z) => this.surface.at(x, z));
+    const [x0, x1, z0, z1] = doc.extent;
+    this.controls.bounds = { x0: x0 + 50, x1: x1 - 50, z0: z0 + 50, z1: z1 - 50 };
+
+    this.post = new Post(this.renderer, this.scene, this.camera, { ao: this.tier.ao, bloom: true, smaa: true });
+    this.resize();
+    addEventListener('resize', () => this.resize());
+    this.renderer.compile(this.scene, this.camera);
+  }
+
+  private buildLamps(lamps: [number, number][]) {
+    // a pole and a head; only the head is lit
+    const pole = new THREE.CylinderGeometry(0.07, 0.1, 5.6, 5, 1, true).translate(0, 2.8, 0);
+    const head = new THREE.CylinderGeometry(0.28, 0.12, 0.3, 8).translate(0, 5.7, 0);
+    const pos = [...(pole.attributes.position.array as Float32Array), ...(head.attributes.position.array as Float32Array)];
+    const nrm = [...(pole.attributes.normal.array as Float32Array), ...(head.attributes.normal.array as Float32Array)];
+    const isHead = [...new Array(pole.attributes.position.count).fill(0), ...new Array(head.attributes.position.count).fill(1)];
+    const pi = pole.index!.array, hi = head.index!.array;
+    const idx = [...pi, ...Array.from(hi, (v) => v + pole.attributes.position.count)];
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute('normal', new THREE.Float32BufferAttribute(nrm, 3));
+    geo.setAttribute('aHead', new THREE.Float32BufferAttribute(isHead, 1));
+    geo.setIndex(idx);
+    const mat = new THREE.MeshStandardMaterial({ color: 0x2a2c2e, roughness: 0.5, metalness: 0.6 });
+    patchMaterial(mat, {
+      vertexHeader: 'attribute float aHead; varying float vHead;',
+      vertexBegin: 'vHead = aHead;',
+      fragmentHeader: 'varying float vHead;',
+      emissive: 'totalEmissiveRadiance += vec3(1.0, 0.88, 0.72) * vHead * uLamps * 1.6;',
+    }, 'lamp');
+    const m = new THREE.InstancedMesh(geo, mat, lamps.length);
+    const mtx = new THREE.Matrix4();
+    lamps.forEach(([x, z], i) => { mtx.makeTranslation(x, this.surface.at(x, z), z); m.setMatrixAt(i, mtx); });
+    m.computeBoundingSphere();
+    m.castShadow = false;
+    return m;
+  }
+
+  resize() {
+    const w = innerWidth, h = innerHeight;
+    this.camera.aspect = w / h;
+    this.camera.fov = h > w ? 58 : 42;
+    this.camera.updateProjectionMatrix();
+    this.renderer.setPixelRatio(this.tier.pixelRatio * this.renderScale);
+    this.renderer.setSize(w, h, false);
+    this.canvas.style.width = w + 'px';
+    this.canvas.style.height = h + 'px';
+    this.post.setSize(w, h);
+    this.shadowDirty = true;
+  }
+
+  /** Building under a screen point, if any. */
+  pick(cx: number, cy: number): Pick | null {
+    const r = this.canvas.getBoundingClientRect();
+    const ray = new THREE.Raycaster();
+    ray.setFromCamera(new THREE.Vector2(((cx - r.left) / r.width) * 2 - 1, -((cy - r.top) / r.height) * 2 + 1), this.camera);
+    const hits = ray.intersectObjects(this.chunks.map((c) => c.mesh), false);
+    if (!hits.length || hits[0].faceIndex === undefined) return null;
+    const c = this.chunks.find((k) => k.mesh === hits[0].object)!;
+    const bi = c.owners[hits[0].faceIndex!];
+    return { building: this.doc.buildings[bi], point: hits[0].point };
+  }
+
+  /** Fits the sun's shadow box to what the camera sees, snapped to texels so edges do not crawl. */
+  private fitShadow() {
+    const light = this.sky.sun;
+    const t = this.controls.cur;
+    const half = THREE.MathUtils.clamp(t.dist * 0.9, 70, 900);
+    const sc = light.shadow.camera as THREE.OrthographicCamera;
+    sc.left = -half; sc.right = half; sc.top = half; sc.bottom = -half;
+    sc.updateProjectionMatrix();
+    const dir = U.uLightDir.value;
+    const center = new THREE.Vector3(t.tx, t.ty, t.tz);
+    // look a little ahead of the target, toward where the camera is looking
+    const fwd = new THREE.Vector3(Math.sin(t.az), 0, -Math.cos(t.az)).multiplyScalar(half * 0.35);
+    center.add(fwd);
+    // snap in light space
+    const texel = (2 * half) / light.shadow.mapSize.x;
+    const lz = dir.clone().normalize();
+    const lx = new THREE.Vector3(0, 1, 0).cross(lz).normalize();
+    if (lx.lengthSq() < 1e-6) lx.set(1, 0, 0);
+    const ly = lz.clone().cross(lx);
+    const u = Math.round(center.dot(lx) / texel) * texel, v = Math.round(center.dot(ly) / texel) * texel, w = center.dot(lz);
+    center.copy(lx.multiplyScalar(u)).add(ly.multiplyScalar(v)).add(lz.clone().multiplyScalar(w));
+    light.target.position.copy(center);
+    light.position.copy(center).addScaledVector(dir, 3000);
+    light.target.updateMatrixWorld();
+    light.updateMatrixWorld();
+    light.shadow.normalBias = texel * 0.9;
+  }
+
+  /** One frame. A time jump re-renders the light probes at once. */
+  frame() {
+    const nowT = performance.now();
+    const dt = Math.min(0.1, (nowT - this.lastT) / 1000);
+    this.lastT = nowT;
+    const jumped = this.onBeforeFrame?.(dt) ?? false;
+    U.uTime.value += dt;
+    const simDt = this.lastSim ? (this.simMs - this.lastSim) / 1000 : 0;
+    this.lastSim = this.simMs;
+    const jump = jumped || Math.abs(simDt) > 120;
+
+    const moved = this.controls.update(dt);
+    const sky = skyAt(this.simMs, CENTER.lat, CENTER.lon);
+    const clockL = localClock(this.simMs, TZ);
+    U.uHour.value = clockL.hour;
+    const s = season(clockL.doy);
+    U.uLeaf.value = s.leaf;
+    U.uAutumn.value = s.autumn;
+
+    const w = this.weather;
+    if (w) {
+      const wetSum = (w as WeatherReport & { wetSum?: number }).wetSum ?? 0;
+      const target = Math.min(1, Math.max(w.precipMmH > 0.05 && w.tempC > 0 ? 0.6 + w.precipMmH * 0.15 : 0, wetSum * 0.5));
+      U.uWet.value += (target - U.uWet.value) * (jump ? 1 : Math.min(1, dt * 0.5));
+      const snowT = smooth(0.0, 0.06, w.snowDepthM) * (w.tempC < 3 ? 1 : 0.7);
+      U.uSnow.value += (snowT - U.uSnow.value) * (jump ? 1 : Math.min(1, dt * 0.3));
+      this.sky.update(sky, w, this.camera, Math.abs(simDt) < 3600 ? simDt : 0, jump);
+      this.precip.update(this.camera, w.precipMmH, w.snowfallCmH, w.tempC, w.thunder, dt, U.uSunColor.value);
+    }
+    this.trees.update(this.camera);
+
+    // shadows: re-rendered when the view or light moves, and now and then for swaying trees
+    const now = performance.now();
+    const lightMoved = this.lastLight.distanceToSquared(U.uLightDir.value) > 1e-7;
+    if (moved || lightMoved || this.shadowDirty || now - this.lastShadow > 250) {
+      this.fitShadow();
+      this.renderer.shadowMap.needsUpdate = true;
+      this.lastShadow = now;
+      this.shadowDirty = false;
+      this.lastLight.copy(U.uLightDir.value);
+    }
+    this.lampMesh.visible = this.controls.cur.dist < 1600;
+
+    this.post.render(dt);
+    this.onFrame?.(dt);
+    this.adapt(dt);
+  }
+
+  /** Holds the frame rate by trading internal resolution, a little at a time. */
+  private adapt(dt: number) {
+    this.frameTimes.push(dt);
+    if (this.frameTimes.length > 90) this.frameTimes.shift();
+    const now = performance.now();
+    if (now - this.lastAdapt < 1500 || this.frameTimes.length < 60) return;
+    const avg = this.frameTimes.reduce((a, b) => a + b, 0) / this.frameTimes.length;
+    this.fps = 1 / avg;
+    const prev = this.renderScale;
+    if (avg > 1 / 40) this.renderScale = Math.max(0.5, this.renderScale - 0.1);
+    else if (avg < 1 / 58 && this.renderScale < 1) this.renderScale = Math.min(1, this.renderScale + 0.05);
+    if (prev !== this.renderScale) { this.resize(); this.frameTimes.length = 0; }
+    this.lastAdapt = now;
+  }
+
+  start() {
+    const loop = () => {
+      this.frame();
+      requestAnimationFrame(loop);
+    };
+    requestAnimationFrame(loop);
+  }
+}

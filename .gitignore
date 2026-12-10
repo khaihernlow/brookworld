@@ -1,0 +1,10 @@
+node_modules/
+dist/
+.venv/
+__pycache__/
+*.pyc
+.cache/
+tools/dev/out/
+.env
+.env.local
+.env.*.local

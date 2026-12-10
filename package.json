@@ -1,0 +1,29 @@
+{
+  "name": "brookworld",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "A living, 3D Stony Brook University campus that runs on real data.",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "dev": "vite --host",
+    "build": "tsc --noEmit -p tsconfig.json && vite build",
+    "preview": "vite preview --host",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "bake": "cd tools/bake && uv run python bake.py",
+    "shot": "node tools/dev/shot.mjs"
+  },
+  "dependencies": {
+    "n8ao": "^2.1.1",
+    "postprocessing": "^6.39.6",
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "@types/three": "^0.187.0",
+    "playwright-core": "^1.65.2",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.2"
+  }
+}
