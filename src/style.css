@@ -119,7 +119,9 @@ button { font: inherit; color: inherit; background: none; border: 0; cursor: poi
 }
 
 /* live bus labels */
-.bus-labels { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+/* a full-screen layer: let the map receive drags; only the labels themselves take taps.
+   (#ui > * makes every panel clickable, and an id selector outranks a class, hence #ui here) */
+#ui > .bus-labels { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
 .bus-label { position: absolute; left: 0; top: 0; pointer-events: auto; display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px 3px 7px; border-radius: 999px; font-size: 11px; font-weight: 600; color: #fff; background: rgba(14, 18, 24, 0.72); border: 1px solid rgba(255, 255, 255, 0.14); white-space: nowrap; backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); will-change: transform; }
 .bus-label i { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex: none; }
 .bus-label.dim { opacity: 0.55; }
