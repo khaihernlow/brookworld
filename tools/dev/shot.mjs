@@ -1,6 +1,6 @@
 // Screenshots of the running dev server, for looking at changes without a person at the screen.
 //   node tools/dev/shot.mjs [name=query ...]      e.g.  node tools/dev/shot.mjs noon="t=2026-12-10T12:00" night="t=2026-12-10T22:00"
-// Options: --base=http://localhost:5173 --w=1600 --h=900 --mobile --wait=6000 --hash=x,z,dist,az,tilt
+// Options: --base=http://localhost:5173 --w=1600 --h=900 --mobile --wait=6000 --hash=x,z,dist,az,tilt --js="code run in the page"
 // Uses the Chrome (or Edge) already installed; writes tools/dev/out/<name>.png and prints the page's console errors.
 import { chromium } from 'playwright-core';
 import { mkdirSync, existsSync } from 'node:fs';
@@ -11,7 +11,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const out = join(here, 'out');
 mkdirSync(out, { recursive: true });
 const args = process.argv.slice(2);
-const opt = Object.fromEntries(args.filter((a) => a.startsWith('--')).map((a) => { const [k, v] = a.slice(2).split('='); return [k, v ?? true]; }));
+const opt = Object.fromEntries(args.filter((a) => a.startsWith('--')).map((a) => { const i = a.indexOf('='); return i < 0 ? [a.slice(2), true] : [a.slice(2, i), a.slice(i + 1)]; }));
 const shots = args.filter((a) => !a.startsWith('--')).map((a) => { const i = a.indexOf('='); return [a.slice(0, i), a.slice(i + 1)]; });
 if (!shots.length) shots.push(['now', '']);
 const base = opt.base ?? 'http://localhost:5173/';
@@ -36,6 +36,8 @@ for (const [name, query] of shots) {
   await page.goto(url, { waitUntil: 'load' });
   await page.waitForSelector('#loader.done', { timeout: 120000 }).catch(() => errors.push('loader never finished'));
   await page.waitForTimeout(+(opt.wait ?? 5000));
+  // --js="code": run in the page (window.bw is the engine, clock and data), then let it settle
+  if (opt.js) { const r = await page.evaluate(opt.js).catch((e) => `js error: ${e.message}`); if (r !== undefined) console.log('   js:', JSON.stringify(r)); await page.waitForTimeout(3000); }
   const info = await page.evaluate(() => {
     const bw = window.bw;
     if (!bw) return null;

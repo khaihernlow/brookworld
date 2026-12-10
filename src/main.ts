@@ -3,6 +3,8 @@ import { loadCampus } from './data/campus.ts';
 import { Engine } from './engine/engine.ts';
 import type { View } from './engine/controls.ts';
 import { LiveWeather, PRESETS } from './live/weather.ts';
+import { BusLayer, type BusInfo } from './live/buses.ts';
+import * as THREE from 'three';
 import { Hud } from './ui/hud.ts';
 import { U } from './engine/shared.ts';
 
@@ -86,6 +88,22 @@ async function main() {
   eng.controls.setView(viewFromHash() ?? (phone ? OPEN_PHONE : OPEN), false);
 
   weather.start();
+
+  // live campus buses
+  const buses = new BusLayer(eng.surface, campus.doc.extent, root);
+  eng.scene.add(buses.group);
+  eng.layers.push(buses);
+  const busCard = (b: BusInfo, x: number, y: number) => {
+    const r = b.route;
+    const lines: string[] = [];
+    lines.push(`Bus ${b.id}${b.capacity ? ` · ${b.load} of ${b.capacity} aboard` : ''}`);
+    for (const e of b.etas.slice(0, 3)) lines.push(`${buses.stopName(e.stopID)} · ${e.minutes <= 0 ? 'now' : `${e.minutes} min`}${e.time ? ` (${e.time})` : ''}`);
+    const ago = Math.max(0, Math.round((Date.now() - b.receiveTime) / 1000));
+    lines.push(`Reported ${ago < 60 ? `${ago} s` : `${Math.round(ago / 60)} min`} ago · ETA Spot`);
+    hud.showCard(x, y, r ? r.name : 'Not in service', lines);
+  };
+  buses.onSelect = busCard;
+  buses.start();
   let lastWx = 0, lastHud = 0, lastHash = 0, lastStats = 0;
   weather.onChange = () => { lastWx = 0; };
 
@@ -95,6 +113,11 @@ async function main() {
   canvas.addEventListener('pointerup', (e) => {
     if (!down || Math.hypot(e.clientX - down.x, e.clientY - down.y) > 6 || performance.now() - down.t > 400) { down = null; return; }
     down = null;
+    const rect = canvas.getBoundingClientRect();
+    const ray = new THREE.Raycaster();
+    ray.setFromCamera(new THREE.Vector2(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1), eng.camera);
+    const bus = buses.pick(ray);
+    if (bus) { busCard(bus, e.clientX, e.clientY); return; }
     const p = eng.pick(e.clientX, e.clientY);
     if (!p) { hud.hideCard(); return; }
     const b = p.building;
@@ -117,6 +140,7 @@ async function main() {
     if (clock.simMs > hi) { clock.simMs = hi; clock.speed = 0; }
     if (clock.simMs < lo) clock.simMs = lo;
     eng.simMs = clock.simMs;
+    buses.setLive(Math.abs(clock.simMs - now) < 2 * 60000);
     const jumped = clock.jumped;
     clock.jumped = false;
     // the weather for the moment shown: re-read often while time runs fast

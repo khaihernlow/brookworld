@@ -127,7 +127,8 @@ TILE = 1500
 
 
 def _utm_to_local_fit():
-    """An affine map from UTM 18N to the local frame, fitted on a grid over the bounds (error well under 1 cm)."""
+    """A quadratic map from UTM 18N to the local frame, fitted on a grid over the bounds (error of millimetres:
+    an affine fit leaves half a metre, from the projections' differing scale across 4 km)."""
     from rasterio.warp import transform
     from geo import ll_to_local
     lats = np.linspace(B["south"] - 0.002, B["north"] + 0.002, 7)
@@ -135,11 +136,18 @@ def _utm_to_local_fit():
     LA, LO = np.meshgrid(lats, lons)
     E, N = transform("EPSG:4326", "EPSG:26918", LO.ravel().tolist(), LA.ravel().tolist())
     lx, lz = ll_to_local(LA.ravel(), LO.ravel())
-    A = np.column_stack([E, N, np.ones(len(E))])
+    E, N = np.asarray(E), np.asarray(N)
+    e0, n0 = E.mean(), N.mean()
+    def design(e, n):
+        de, dn = (np.asarray(e) - e0) / 1000, (np.asarray(n) - n0) / 1000
+        return np.column_stack([de, dn, np.ones_like(de), de * de, dn * dn, de * dn])
+    A = design(E, N)
     cx, *_ = np.linalg.lstsq(A, lx, rcond=None)
     cz, *_ = np.linalg.lstsq(A, lz, rcond=None)
     err = max(np.abs(A @ cx - lx).max(), np.abs(A @ cz - lz).max())
-    return cx, cz, err, (min(E), max(E), min(N), max(N))
+    # the tiles needed: the bounds themselves, not the padded fitting grid
+    be, bn = transform("EPSG:4326", "EPSG:26918", [B["west"], B["east"], B["west"], B["east"]], [B["south"], B["south"], B["north"], B["north"]])
+    return (lambda e, n: design(e, n) @ cx), (lambda e, n: design(e, n) @ cz), err, (min(be), max(be), min(bn), max(bn))
 
 
 def _norm_2024(cls):
@@ -158,26 +166,43 @@ def stream_2024(fold):
     total = 0
 
     def fetch(t):
+        """Downloads a tile into the cache, resuming a partial download; the server throttles and drops."""
+        import time
+        name = f"u_{t[0] // 100:04d}{(t[1] - 4_000_000) // 10:06d}"
         url = TILES_2024.format(e=t[0] // 100, n=(t[1] - 4_000_000) // 10)
-        for attempt in range(8):
+        path = CACHE / "2024" / f"{name}.laz"
+        part = path.with_suffix(".part")
+        if path.exists():
+            return path.read_bytes()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        for attempt in range(60):
+            have = part.stat().st_size if part.exists() else 0
             try:
-                r = S.get(url, timeout=600)
-                if r.status_code == 429:
-                    import time
-                    time.sleep(10 * (attempt + 1))
-                    continue
-                if r.status_code == 404:
-                    return None
-                r.raise_for_status()
-                return r.content
+                with S.get(url, headers={"Range": f"bytes={have}-"} if have else {}, stream=True, timeout=120) as r:
+                    if r.status_code == 404:
+                        return None
+                    if r.status_code == 416:  # already complete
+                        part.replace(path)
+                        return path.read_bytes()
+                    if r.status_code == 429:
+                        time.sleep(min(60, 5 * (attempt + 1)))
+                        continue
+                    r.raise_for_status()
+                    total = int(r.headers.get("Content-Range", "/0").split("/")[-1] or 0) or int(r.headers.get("Content-Length", 0)) + have
+                    with open(part, "ab" if r.status_code == 206 else "wb") as f:
+                        for chunk in r.iter_content(1 << 20):
+                            f.write(chunk)
+                    if part.stat().st_size >= total > 0:
+                        part.replace(path)
+                        print(f"  downloaded {name} ({total / 1e6:.0f} MB)", flush=True)
+                        return path.read_bytes()
             except requests.RequestException as e:
-                if attempt == 7:
-                    raise
-                print(f"  retry {url}: {e}", file=sys.stderr)
-        raise RuntimeError(f"rate limited: {url}")
+                print(f"  {name}: {type(e).__name__}, resuming at {(part.stat().st_size if part.exists() else 0) / 1e6:.0f} MB", flush=True)
+                time.sleep(5)
+        raise RuntimeError(f"could not download {url}")
 
-    # two at a time: the server rate-limits, and each tile is ~100 MB held only in memory
-    with ThreadPoolExecutor(2) as ex:
+    # three at a time: the server throttles each connection; tiles are cached (~100 MB each) so a re-bake is instant
+    with ThreadPoolExecutor(3) as ex:
         for i, data in enumerate(ex.map(fetch, tiles)):
             if data is None:
                 print(f"  tile {tiles[i]} missing", flush=True)
@@ -186,8 +211,8 @@ def stream_2024(fold):
             del data
             keep = ~np.asarray(las.withheld, dtype=bool)
             E, N = np.asarray(las.x)[keep], np.asarray(las.y)[keep]
-            x = (cx[0] * E + cx[1] * N + cx[2]).astype(np.float32)
-            z = (cz[0] * E + cz[1] * N + cz[2]).astype(np.float32)
+            x = cx(E, N).astype(np.float32)
+            z = cz(E, N).astype(np.float32)
             y = np.asarray(las.z)[keep].astype(np.float32)
             c = _norm_2024(np.asarray(las.classification)[keep].astype(np.uint8))
             fold(x, z, y, c)

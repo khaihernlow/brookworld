@@ -37,6 +37,9 @@ export function detectTier(renderer: THREE.WebGLRenderer): Tier {
 
 export interface Pick { building: Building; point: THREE.Vector3 }
 
+/** Something live drawn in the world (buses, trains): updated every frame before rendering. */
+export interface LiveLayer { update(dt: number, camera: THREE.PerspectiveCamera, viewDist: number): void }
+
 export class Engine {
   readonly renderer: THREE.WebGLRenderer;
   readonly scene = new THREE.Scene();
@@ -63,6 +66,7 @@ export class Engine {
   /** Runs first each frame: sets simMs and weather; returns true after a time jump. */
   onBeforeFrame?: (dt: number) => boolean;
   onFrame?: (dt: number) => void;
+  readonly layers: LiveLayer[] = [];
   fps = 60;
 
   constructor(private canvas: HTMLCanvasElement, private doc: CampusDoc, ground: Heightfield, trees: Trees) {
@@ -225,6 +229,7 @@ export class Engine {
       this.precip.update(this.camera, w.precipMmH, w.snowfallCmH, w.tempC, w.thunder, dt, U.uSunColor.value);
     }
     this.trees.update(this.camera);
+    for (const l of this.layers) l.update(dt, this.camera, this.controls.cur.dist);
 
     // shadows: re-rendered when the view or light moves, and now and then for swaying trees
     const now = performance.now();

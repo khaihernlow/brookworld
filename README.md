@@ -1,7 +1,7 @@
 # BrookWorld
 
 A living, 3D Stony Brook University campus that runs on real data. The buildings, terrain and trees are measured; the
-sky, sun, moon, light and weather are what they are on campus right now. Inspired by
+sky, sun, moon, light and weather are what they are on campus right now, and the campus buses drive where they are. Inspired by
 [Living Boston](https://boston.pja.fyi/) ([code](https://github.com/RealMithrandir/living-boston), MIT).
 
 ## Run it
@@ -75,16 +75,23 @@ Source layout:
 
 ## What is measured and what is not
 
-Measured: building footprints (OSM), building and tree heights, terrain (USGS LiDAR, 2014), sun and moon positions,
-weather. Representative: facades and window layout, which windows are lit (by building use and hour), street lamps
+Measured: building footprints (OSM), building and tree heights, terrain (LiDAR: New York State's spring 2024 Long
+Island survey via USGS, or the 2014 survey; `lidarSurvey` in `config/campus.json`), roof colours (USGS NAIP aerial
+photo, August 2019), sun and moon positions, weather, bus positions. Representative: facades and window layout, which windows are lit (by building use and hour), street lamps
 not in OSM (placed along lit roads), tree species beyond evergreen/deciduous. Buildings built after 2014 have
 estimated heights; their cards say so.
 
+## Live buses
+
+`src/live/buses.ts` polls ETA Spot (`stonybrook.etaspot.net`) every 5 s: each bus's position, heading, load and next
+stops. Buses ride their route's drawn shape between reports (projected onto the route, preferring the direction they
+are heading, so out-and-back routes do not confuse them), lag the real bus by one report, and grow when seen from afar.
+Route lines and colours come from ETA Spot. Buses not heard from in 10 minutes are parked and hidden; buses show only
+while the time bar is at the present. Tap a bus or its label for its route, load and next stops.
+
 ## Next
 
-1. **Campus buses**: `stonybrook.etaspot.net` (live positions, load, next-stop ETAs, route shapes; cross-origin
-   requests allowed). Buses will ride their route polylines, eased between fixes.
-2. **LIRR**: MTA GTFS-realtime (no key, cross-origin allowed) for trains approaching Stony Brook station, on the
+1. **LIRR**: MTA GTFS-realtime (no key, cross-origin allowed) for trains approaching Stony Brook station, on the
    Port Jefferson Branch drawn from the LIRR static GTFS.
 
 All four live feeds answer browsers directly, so BrookWorld can stay a static site. A small server becomes worth it
