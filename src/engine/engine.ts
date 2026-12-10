@@ -62,6 +62,8 @@ export class Engine {
   private lastShadow = 0;
   private lastLight = new THREE.Vector3();
   simMs = Date.now();
+  /** When set, the sun, sky and lit windows follow this moment instead of simMs (time of day turned off). */
+  lightMs: number | null = null;
   weather: WeatherReport | null = null;
   /** Runs first each frame: sets simMs and weather; returns true after a time jump. */
   onBeforeFrame?: (dt: number) => boolean;
@@ -228,8 +230,9 @@ export class Engine {
     const jump = jumped || Math.abs(simDt) > 120;
 
     const moved = this.controls.update(dt);
-    const sky = skyAt(this.simMs, CENTER.lat, CENTER.lon);
-    const clockL = localClock(this.simMs, TZ);
+    const tLight = this.lightMs ?? this.simMs;
+    const sky = skyAt(tLight, CENTER.lat, CENTER.lon);
+    const clockL = localClock(tLight, TZ);
     U.uHour.value = clockL.hour;
     const s = season(clockL.doy);
     U.uLeaf.value = s.leaf;

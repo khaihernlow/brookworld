@@ -217,7 +217,7 @@ export class Hud {
     }
   }
 
-  weather(w: WeatherReport, simMs: number) {
+  weather(w: WeatherReport, simMs: number, note?: string) {
     const sky = skyAt(simMs, CENTER.lat, CENTER.lon);
     const night = sky.sun.alt < 0;
     const { rise, set } = sunTimes(simMs);
@@ -242,7 +242,7 @@ export class Hud {
     if (w.precipMmH > 0.05) item('Precipitation', `${(w.precipMmH / 25.4).toFixed(2)} in/h`);
     if (w.snowDepthM > 0.005) item('Snow on ground', `${(w.snowDepthM * 39.37).toFixed(1)} in`);
     const src = el('div', 'src', more);
-    src.textContent = w.observedAt ? `${w.source}, ${Math.round((Date.now() - w.observedAt) / 60000)} min ago` : w.source;
+    src.textContent = (note ? note + ' · ' : '') + (w.observedAt ? `${w.source}, ${Math.round((Date.now() - w.observedAt) / 60000)} min ago` : w.source);
     const tg = el('button', 'toggle', this.wx) as HTMLButtonElement;
     tg.setAttribute('aria-label', 'More weather');
     tg.onclick = () => this.wx.classList.toggle('collapsed');

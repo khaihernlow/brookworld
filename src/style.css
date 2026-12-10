@@ -125,3 +125,22 @@ button { font: inherit; color: inherit; background: none; border: 0; cursor: poi
 .bus-label { position: absolute; left: 0; top: 0; pointer-events: auto; display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px 3px 7px; border-radius: 999px; font-size: 11px; font-weight: 600; color: #fff; background: rgba(14, 18, 24, 0.72); border: 1px solid rgba(255, 255, 255, 0.14); white-space: nowrap; backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); will-change: transform; }
 .bus-label i { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex: none; }
 .bus-label.dim { opacity: 0.55; }
+
+/* settings */
+#settingsBtn { position: absolute; left: 14px; bottom: calc(118px + var(--safe-b)); width: 40px; height: 40px; display: grid; place-items: center; }
+#placesBtn { left: 62px; }
+#settings { position: absolute; left: 14px; bottom: calc(166px + var(--safe-b)); width: min(320px, calc(100vw - 28px)); padding: 14px; display: none; }
+#settings.open { display: block; }
+#settings h3 { margin: 0 0 10px; font-size: 15px; }
+#settings .set-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 0; border-top: 1px solid var(--line); cursor: pointer; }
+#settings .set-row b { display: block; font-size: 14px; font-weight: 600; }
+#settings .set-row span { display: block; font-size: 12px; color: var(--dim); }
+#settings .set-sub { padding: 2px 0 10px; font-size: 12px; color: var(--dim); }
+#settings .set-sub input { width: 100%; margin-top: 6px; accent-color: #fff; }
+#settings select { font: inherit; color: var(--text); background: rgba(255, 255, 255, 0.08); border: 1px solid var(--line); border-radius: 8px; padding: 5px 8px; }
+#settings select option { color: #111; }
+.switch { appearance: none; -webkit-appearance: none; width: 40px; height: 22px; border-radius: 999px; background: rgba(255, 255, 255, 0.18); position: relative; flex: none; cursor: pointer; transition: background 0.2s; }
+.switch::after { content: ''; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: #fff; transition: transform 0.2s; }
+.switch:checked { background: var(--red); }
+.switch:checked::after { transform: translateX(18px); }
+@media (max-width: 640px) { #settingsBtn { bottom: calc(110px + var(--safe-b)); } #settings { bottom: calc(158px + var(--safe-b)); } }
