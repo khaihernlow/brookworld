@@ -1,4 +1,5 @@
-"""Street furniture from OpenStreetMap: benches, bins, bicycle parking and shelters, boulders, artworks, signs.
+"""Street furniture from OpenStreetMap: benches, bins, bicycle parking and shelters, boulders, artworks, signs,
+and building entrances (doors).
 
     uv run python furniture.py
 
@@ -23,11 +24,12 @@ QUERY = """
   node["tourism"~"^(information|artwork)$"]({bb});
   node["natural"="stone"]({bb});
   node["man_made"="flagpole"]({bb});
+  node["entrance"]({bb});
 );
 out center tags;
 """
 KEEP = ("material", "colour", "backrest", "covered", "bicycle_parking", "capacity", "shelter_type", "direction",
-        "artwork_type", "information", "name", "recycling_type", "seats")
+        "artwork_type", "information", "name", "recycling_type", "seats", "entrance", "door", "wheelchair")
 
 
 def main():
@@ -48,7 +50,7 @@ def main():
         t = e.get("tags", {})
         lat, lon = (e["lat"], e["lon"]) if "lat" in e else (e["center"]["lat"], e["center"]["lon"])
         x, z = ll_to_local(lat, lon)
-        kind = t.get("amenity") or t.get("leisure") or t.get("tourism") or t.get("natural") or t.get("man_made")
+        kind = ("entrance" if "entrance" in t else None) or t.get("amenity") or t.get("leisure") or t.get("tourism") or t.get("natural") or t.get("man_made")
         rec = {"k": kind, "x": round(x, 2), "z": round(z, 2)}
         rec.update({k: t[k] for k in KEEP if k in t})
         out.append(rec)

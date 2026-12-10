@@ -3,6 +3,7 @@ import type { Building, CampusDoc } from '../data/campus.ts';
 import type { Surface } from './ground.ts';
 import { patchMaterial } from './shared.ts';
 import { landmarkFor } from './landmarks.ts';
+import { faceRuns } from './faces.ts';
 
 /**
  * Buildings: footprints from OpenStreetMap raised to the heights the LiDAR measured, stepped where the roof steps,
@@ -127,6 +128,7 @@ function walls(acc: Acc, ring: number[], y0: number, y1: number, g: number, outw
   const flip = ccw !== outward;
   curTop = y1 - g;
   const n = ring.length / 2;
+  const faces = look.style === S_ROTH ? faceRuns(ring) : null;
   for (let i = 0; i < n; i++) {
     const ax = ring[i * 2], az = ring[i * 2 + 1];
     const bx = ring[((i + 1) % n) * 2], bz = ring[((i + 1) % n) * 2 + 1];
@@ -137,10 +139,12 @@ function walls(acc: Acc, ring: number[], y0: number, y1: number, g: number, outw
     if (flip) _n.negate();
     const st = [seed, look.style, look.use, 0];
     curFx = edgeFx?.[i] ?? 0;
-    const v0 = vert(acc, ax, y0, az, _n, [0, y0 - g, L, look.floor], st, look.wall);
-    const v1 = vert(acc, bx, y0, bz, _n, [L, y0 - g, L, look.floor], st, look.wall);
-    const v2 = vert(acc, bx, y1, bz, _n, [L, y1 - g, L, look.floor], st, look.wall);
-    const v3 = vert(acc, ax, y1, az, _n, [0, y1 - g, L, look.floor], st, look.wall);
+    // along its face, if the facade is laid out per face
+    const ua = faces ? faces.u0[i] : 0, FL = faces ? faces.fl[i] : L;
+    const v0 = vert(acc, ax, y0, az, _n, [ua, y0 - g, FL, look.floor], st, look.wall);
+    const v1 = vert(acc, bx, y0, bz, _n, [ua + L, y0 - g, FL, look.floor], st, look.wall);
+    const v2 = vert(acc, bx, y1, bz, _n, [ua + L, y1 - g, FL, look.floor], st, look.wall);
+    const v3 = vert(acc, ax, y1, az, _n, [ua, y1 - g, FL, look.floor], st, look.wall);
     pushTri(acc, v0, v1, v2, _n);
     pushTri(acc, v0, v2, v3, _n);
   }
@@ -413,51 +417,82 @@ function buildingMaterial() {
           vec3 lc = (use > 0.5 && use < 1.5) || (use > 2.5 && use < 3.5) ? warm : cool;
           float flick = 0.75 + 0.25 * bwHash(vec2(colI + 11.0, floorI * 3.0 + seed));
           bwEmit = lc * on * flick * (1.0 - blinds * 0.5) * uLamps;
-          if (style > 5.5) {
-            // Roth Quad: board-formed concrete piers, floor slabs, plinth and fascia; dark brown brick panels;
-            // tall dark window columns with curtains and window air conditioners
-            float bayN = max(1.0, floor(L / 7.5 + 0.5));
-            float bw = L / bayN;
-            float ub = u - floor(u / bw) * bw;
-            float pierW = min(1.1, bw * 0.16);
-            float fi = floor(v / fh), fv = mod(v, fh);
+          if (style > 5.5 && style < 6.5) {
+            // Roth Quad dorms, as photographed: a recessed board-formed concrete plinth and a thick slab band at the
+            // ground; then per floor a continuous ribbon of dark bronze-framed windows (curtains, window air
+            // conditioners) over a concrete spandrel band; full-height concrete piers at the ends of long walls;
+            // short walls are concrete with a brown brick panel and a tall narrow window; a deep concrete fascia and a
+            // thin dark coping on top.
             float aaU = fwidth(u) * 1.2 + 0.01, aaV = fwidth(v) * 1.2 + 0.01;
-            float pier = max(1.0 - smoothstep(pierW - aaU, pierW + aaU, ub), smoothstep(L - pierW - aaU, L - pierW + aaU, u));
-            float band = smoothstep(fh - 0.42 - aaV, fh - 0.42 + aaV, fv);
-            float plinth = 1.0 - smoothstep(1.0 - aaV, 1.0 + aaV, v);
-            float fascia = smoothstep(vTop - 0.75 - aaV, vTop - 0.75 + aaV, v);
-            float concM = clamp(max(max(pier, band), max(plinth, fascia)), 0.0, 1.0);
-            float board = smoothstep(0.42, 0.5, abs(fract(u / 0.32) - 0.5)) * smoothstep(40.0, 6.0, dist);
-            float streak = bwNoise(vec2(u * 1.3, v * 0.08 + seed * 9.0));
-            vec3 conc = vec3(0.37, 0.335, 0.28) * (0.82 + 0.26 * streak) * (1.0 - board * 0.1);
-            conc *= 1.0 - 0.12 * smoothstep(0.55, 0.85, bwNoise(vec2(u * 0.6 + seed * 3.0, v * 1.4))); // water stains below sills
-            conc *= 0.8 + 0.2 * smoothstep(0.0, 2.0, v);
-            vec2 bc = vec2(u / 0.205, v / 0.068);
-            bc.x += step(1.0, mod(floor(bc.y), 2.0)) * 0.5;
-            vec2 bf = abs(fract(bc) - 0.5);
-            float mortar = smoothstep(0.42, 0.48, max(bf.x, bf.y)) * smoothstep(30.0, 5.0, dist);
-            vec3 brk = vec3(0.13, 0.112, 0.104) * (0.86 + 0.28 * bwHash(floor(bc) + seed)) * (1.0 + mortar * 0.45);
-            float wfield = bw - pierW;
-            float w0 = pierW + wfield * 0.5 - min(1.9, wfield * 0.45) * 0.5 + (bwHash(vec2(seed * 7.0, 1.0)) - 0.5) * wfield * 0.3, w1 = w0 + min(1.9, wfield * 0.45);
-            float wxx = smoothstep(w0 - aaU, w0 + aaU, ub) * (1.0 - smoothstep(w1 - aaU, w1 + aaU, ub));
-            float wyy2 = smoothstep(0.12 * fh - aaV, 0.12 * fh + aaV, fv) * (1.0 - smoothstep(fh - 0.65 - aaV, fh - 0.65 + aaV, fv));
-            float floorsOk = step(fi + 0.5, floor((vTop - 0.6) / fh)) * step(1.0, v);
-            float wr = wxx * wyy2 * floorsOk * (1.0 - concM);
-            float bayI = floor(u / bw);
-            float hh = bwHash(vec2(bayI + seed * 53.0, fi + seed * 17.0));
-            float wu = (ub - w0) / max(w1 - w0, 0.1), wv = (fv - 0.12 * fh) / max(fh - 0.65 - 0.12 * fh, 0.1);
-            float mull = smoothstep(0.03, 0.0, abs(wu - 0.5));
-            float curtain = step(0.35, hh) * step(wv, mix(0.55, 1.0, hh)) * step(0.0, wv) * step(wu, 0.5 + (hh - 0.5) * 0.6);
-            float folds = 0.82 + 0.18 * sin(wu * 70.0 + hh * 20.0);
-            vec3 g2 = mix(vec3(0.02, 0.022, 0.025), vec3(0.34, 0.33, 0.31) * folds, curtain * 0.75);
-            g2 = mix(g2, vec3(0.06, 0.055, 0.05), mull);
-            float ac = step(0.45, bwHash(vec2(bayI * 3.1 + seed, fi * 1.7))) * step(0.1, wu) * step(wu, 0.38) * step(0.0, wv) * step(wv, 0.17);
-            float grille = 0.85 + 0.15 * step(0.5, fract(wv * 60.0));
-            g2 = mix(g2, vec3(0.42, 0.42, 0.4) * grille, ac);
-            col = mix(mix(brk, conc, concM), g2, wr);
-            bwRough = mix(0.9, mix(0.06, 0.7, max(curtain, ac)), wr);
-            float on2 = step(hh, occupancy(use, uHour)) * wr * (1.0 - ac);
-            bwEmit = mix(vec3(1.0, 0.78, 0.5), vec3(1.0, 0.9, 0.75), hh) * on2 * (0.6 + 0.4 * curtain) * uLamps;
+            float plinth = 1.75, slab = 0.55, fasc = 1.05;
+            float nF = max(2.0, floor((vTop - plinth - slab - fasc) / 2.9 + 0.4));
+            float fh2 = (vTop - plinth - slab - fasc) / nF;
+            float vf = v - plinth - slab;
+            float fi = floor(vf / fh2), fv = vf - fi * fh2;
+            // OpenStreetMap draws each face as a chain of short edges between small jogs: any edge of 3.5 m or more
+            // carries the ribbon of windows; only long ones end in full-height piers
+            bool longWall = L > 6.0;
+            float pierW = L > 12.0 ? min(2.3, L * 0.12) : 0.3;
+            float pier = longWall ? max(1.0 - smoothstep(pierW - aaU, pierW + aaU, u), smoothstep(L - pierW - aaU, L - pierW + aaU, u)) : 0.0;
+            // board-formed concrete: vertical boards, streaks of weathering
+            float board = smoothstep(0.43, 0.5, abs(fract(u / 0.3) - 0.5)) * smoothstep(40.0, 6.0, dist);
+            float streak = bwNoise(vec2(u * 1.1, v * 0.07 + seed * 9.0));
+            vec3 conc = vec3(0.36, 0.33, 0.28) * (0.84 + 0.24 * streak) * (1.0 - board * 0.1);
+            conc *= 1.0 - 0.1 * smoothstep(0.6, 0.85, bwNoise(vec2(u * 0.5 + seed, v * 1.3)));
+            // the band layout
+            float inPlinth = 1.0 - smoothstep(plinth - aaV, plinth + aaV, v);
+            float inSlab = smoothstep(plinth - aaV, plinth + aaV, v) * (1.0 - smoothstep(plinth + slab - aaV, plinth + slab + aaV, v));
+            float inFasc = smoothstep(vTop - fasc - aaV, vTop - fasc + aaV, v);
+            float coping = smoothstep(vTop - 0.16 - aaV, vTop - 0.16 + aaV, v);
+            float winH = fh2 * 0.6;
+            float inWin = step(0.0, vf) * smoothstep(0.08 - aaV, 0.08 + aaV, fv) * (1.0 - smoothstep(0.08 + winH - aaV, 0.08 + winH + aaV, fv)) * step(fi + 0.5, nF);
+            vec3 col2 = conc;
+            float wr = 0.0;
+            if (longWall) {
+              // a ribbon of windows between the piers
+              float ribbon = inWin * (1.0 - pier) * (1.0 - inFasc);
+              float mu = (u - pierW) / 1.12;
+              float mull = smoothstep(0.02, 0.0, abs(abs(fract(mu) - 0.5) * 1.12 - 0.56));
+              float mul2 = smoothstep(0.03, 0.0, abs(abs(fract(mu * 0.5) - 0.5) * 2.24 - 1.12));
+              float wv2 = (fv - 0.08) / winH;
+              float sash = smoothstep(0.02, 0.0, abs(wv2 - 0.62) * winH - 0.015);
+              float cell = floor(mu);
+              float hh = bwHash(vec2(cell + seed * 41.0, fi + seed * 13.0));
+              // about half the rooms show a curtain, drawn part way across
+              float curtain = step(0.52, hh) * step(0.05, fract(mu)) * step(fract(mu), mix(0.35, 0.8, fract(hh * 5.3)));
+              vec3 g2 = mix(vec3(0.015, 0.02, 0.025), vec3(0.4, 0.39, 0.36) * (0.85 + 0.15 * sin(fract(mu) * 60.0)), curtain * 0.8);
+              // a window air conditioner in the bottom of some panes
+              float ac = step(0.55, bwHash(vec2(cell * 2.7 + seed, fi * 1.9))) * step(0.2, fract(mu)) * step(fract(mu), 0.78) * step(wv2, 0.32);
+              float grille = 0.85 + 0.15 * step(0.5, fract(wv2 * 40.0));
+              g2 = mix(g2, vec3(0.62, 0.63, 0.61) * grille, ac);
+              vec3 bronze = vec3(0.07, 0.05, 0.04);
+              g2 = mix(g2, bronze, max(max(mull, mul2), sash) * (1.0 - ac));
+              col2 = mix(conc, g2, ribbon);
+              wr = ribbon * (1.0 - max(mull, mul2)) * (1.0 - ac);
+              bwEmit = mix(vec3(1.0, 0.78, 0.5), vec3(1.0, 0.9, 0.75), hh) * step(hh, occupancy(use, uHour)) * wr * (0.5 + 0.5 * curtain) * uLamps;
+              bwRough = mix(0.9, mix(0.06, 0.65, max(curtain, ac)), ribbon);
+            } else {
+              // short walls: a brown brick panel with a tall narrow window, in a concrete surround
+              vec2 bc = vec2(u / 0.205, v / 0.068);
+              bc.x += step(1.0, mod(floor(bc.y), 2.0)) * 0.5;
+              vec2 bf = abs(fract(bc) - 0.5);
+              float mortar = smoothstep(0.42, 0.48, max(bf.x, bf.y)) * smoothstep(30.0, 5.0, dist);
+              vec3 brk = vec3(0.13, 0.112, 0.104) * (0.86 + 0.28 * bwHash(floor(bc) + seed)) * (1.0 + mortar * 0.45);
+              // the tiny jogs (pier returns) are plain concrete; stair faces get the brick panel and the narrow window
+              float panel = step(1.5, L) * smoothstep(0.35 - aaU, 0.35 + aaU, u) * (1.0 - smoothstep(L - 0.35 - aaU, L - 0.35 + aaU, u));
+              float narrow = smoothstep(L * 0.5 - 0.5 - aaU, L * 0.5 - 0.5 + aaU, u) * (1.0 - smoothstep(L * 0.5 + 0.5 - aaU, L * 0.5 + 0.5 + aaU, u)) * inWin * step(2.5, L);
+              col2 = mix(conc, brk, panel * step(plinth + slab, v) * (1.0 - inFasc));
+              col2 = mix(col2, vec3(0.03, 0.035, 0.04), narrow);
+              wr = narrow;
+              bwRough = mix(0.9, 0.08, narrow);
+              bwEmit = vec3(1.0, 0.85, 0.6) * narrow * step(0.5, bwHash(vec2(fi, seed))) * uLamps;
+            }
+            // the plinth is a shade darker and dirtier; the slab band lighter; the coping dark brown
+            col2 = mix(col2, conc * 0.86 * (0.85 + 0.15 * smoothstep(0.0, 1.0, v)), inPlinth);
+            col2 = mix(col2, conc * 1.08, inSlab);
+            col2 = mix(col2, conc * 1.04, inFasc * (1.0 - coping));
+            col2 = mix(col2, vec3(0.09, 0.065, 0.05), coping);
+            col = col2;
             win = wr;
           }
           if (style > 6.5 && style < 7.5) {

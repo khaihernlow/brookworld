@@ -116,5 +116,8 @@ export async function loadCampus(onProgress?: (f: number) => void) {
     trees.r[i] = dv.getUint8(o + 5) / 10;
     trees.dens[i] = dv.getUint8(o + 6) / 255;
   }
-  return { doc, ground, trees };
+  // street furniture and doors (tools/bake/furniture.py); optional
+  let furniture: { k: string; x: number; z: number; [tag: string]: unknown }[] = [];
+  try { const r = await fetch('data/furniture.json'); if (r.ok) furniture = await r.json(); } catch { /* without it, no doors or furniture */ }
+  return { doc, ground, trees, furniture };
 }

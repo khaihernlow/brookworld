@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { Building, CampusDoc } from '../data/campus.ts';
 import type { Surface } from './ground.ts';
 import { patchMaterial } from './shared.ts';
+import { faces } from './faces.ts';
 
 /**
  * Landmarks: buildings modelled from photographs, beyond what the facade shader can say. Each landmark keeps its
@@ -32,6 +33,7 @@ export interface LandmarkSpec {
 const M = {
   glass: 1, alu: 2, wood: 3, timber: 4, panel: 5, louvre: 6, yellow: 7, recess: 8, door: 9, pavers: 10,
   white: 11, rollup: 12, finGlass: 13, light: 14, darkMetal: 15, pane: 16, brick: 17, coping: 18, bin: 19, recycle: 20,
+  railing: 21, red: 22, brownDoor: 23, brownMetal: 24, concrete: 25,
 } as const;
 
 type Wall = number | [number, number];
@@ -41,10 +43,18 @@ export class Kit {
   private pos: number[] = []; private nrm: number[] = []; private uv: number[] = []; private mat: number[] = [];
   readonly texts: THREE.Mesh[] = [];
   readonly ring: number[];
+  /** OpenStreetMap doors on this building's outline (local frame). */
+  doors: { x: number; z: number; tags: Record<string, string> }[] = [];
   readonly ccw: boolean;
+
+  /** The building's base, as the walls use it: just below the lowest ground along the outline. */
+  readonly g: number;
 
   constructor(readonly b: Building, readonly surface: Surface) {
     this.ring = b.r[0];
+    let g = b.g;
+    for (const r of b.r) for (let i = 0; i < r.length; i += 2) g = Math.min(g, surface.at(r[i], r[i + 1]) - 0.3);
+    this.g = g;
     let a = 0;
     const r = this.ring, n = r.length / 2;
     for (let i = 0; i < n; i++) { const j = (i + 1) % n; a += r[2 * i] * r[2 * j + 1] - r[2 * j] * r[2 * i + 1]; }
@@ -79,6 +89,89 @@ export class Kit {
     return c;
   }
 
+  /** The ring edge nearest a point, and how far along it the point falls. */
+  nearest(x: number, z: number): { i: number; u: number; d: number } {
+    const r = this.ring, n = r.length / 2;
+    let best = { i: 0, u: 0, d: Infinity };
+    for (let i = 0; i < n; i++) {
+      const j = (i + 1) % n;
+      const ax = r[2 * i], az = r[2 * i + 1], vx = r[2 * j] - ax, vz = r[2 * j + 1] - az;
+      const l2 = vx * vx + vz * vz || 1, t = Math.max(0, Math.min(1, ((x - ax) * vx + (z - az) * vz) / l2));
+      const d = Math.hypot(x - ax - vx * t, z - az - vz * t);
+      if (d < best.d) best = { i, u: t * Math.sqrt(l2), d };
+    }
+    return best;
+  }
+
+  /** Grey pipe railing from (u0, h0) to (u1, h1) at distance o out from wall i: posts, a top rail and a mid rail. */
+  railing(i: Wall, u0: number, u1: number, o: number, h0: number, h1: number) {
+    const n = Math.max(1, Math.ceil(Math.abs(u1 - u0) / 1.4));
+    for (let s = 0; s < n; s++) {
+      const a = u0 + ((u1 - u0) * s) / n, b = u0 + ((u1 - u0) * (s + 1)) / n;
+      const ha = h0 + ((h1 - h0) * s) / n, hb = h0 + ((h1 - h0) * (s + 1)) / n;
+      const lo = Math.min(a, b), hi = Math.max(a, b), hm = (ha + hb) / 2;
+      this.box(i, lo, hi, hm + 0.98, hm + 1.04, o - 0.025, o + 0.025, M.railing);
+      this.box(i, lo, hi, hm + 0.48, hm + 0.52, o - 0.02, o + 0.02, M.railing);
+      this.box(i, a - 0.025, a + 0.025, ha, ha + 1.04, o - 0.025, o + 0.025, M.railing);
+    }
+    this.box(i, u1 - 0.025, u1 + 0.025, h1, h1 + 1.04, o - 0.025, o + 0.025, M.railing);
+  }
+
+  /** The same, running out from the wall at u (stair sides). */
+  railingOut(i: Wall, u: number, o0: number, o1: number, h0: number, h1: number) {
+    const n = Math.max(1, Math.ceil(Math.abs(o1 - o0) / 1.2));
+    for (let s = 0; s < n; s++) {
+      const a = o0 + ((o1 - o0) * s) / n, b = o0 + ((o1 - o0) * (s + 1)) / n;
+      const ha = h0 + ((h1 - h0) * s) / n, hb = h0 + ((h1 - h0) * (s + 1)) / n, hm = (ha + hb) / 2;
+      this.box(i, u - 0.025, u + 0.025, hm + 0.98, hm + 1.04, Math.min(a, b), Math.max(a, b), M.railing);
+      this.box(i, u - 0.025, u + 0.025, ha, ha + 1.04, a - 0.025, a + 0.025, M.railing);
+    }
+  }
+
+  /**
+   * A Roth Quad main entrance (photographed at Mount and Hendrix): a raised concrete landing with six steps out
+   * front, a long ramp along the facade, grey pipe railings, a glass storefront under a red fascia with the hall's
+   * name in white, a wave bike rack.
+   */
+  mainEntrance(x: number, z: number, name: string) {
+    const { i, u: uc } = this.nearest(x, z);
+    const gy = this.groundAt(i, uc, 4) - this.g;
+    const top = gy + 1.05;
+    this.box(i, uc - 5.2, uc + 4.2, gy - 0.4, top, 0, 3.0, M.concrete);
+    for (let s = 0; s < 6; s++) this.box(i, uc - 0.6, uc + 3.6, gy - 0.4, top - (s + 1) * 0.175, 3.0 + s * 0.36, 3.36 + s * 0.36, M.concrete);
+    for (let j = 0; j < 8; j++) {
+      const a = uc - 5.2 - (j + 1) * 1.3, b = uc - 5.2 - j * 1.3;
+      this.box(i, a, b, gy - 0.4, top - (top - gy) * ((j + 1) / 8), 0.4, 2.0, M.concrete);
+    }
+    this.railing(i, uc - 15.6, uc - 5.2, 2.05, gy, top);
+    this.railing(i, uc - 15.6, uc - 5.2, 0.4, gy, top);
+    this.railing(i, uc + 3.6, uc + 4.2, 3.0, top, top);
+    this.railingOut(i, uc - 0.6, 3.0, 5.2, top, gy);
+    this.railingOut(i, uc + 3.6, 3.0, 5.2, top, gy);
+    this.railingOut(i, uc + 1.5, 3.0, 5.2, top, gy);
+    // glass storefront and the red fascia with the name
+    this.box(i, uc - 4.6, uc + 3.6, top, top + 2.45, 0, 0.06, M.door);
+    this.box(i, uc - 6.2, uc + 5.2, top + 2.5, top + 3.6, 0, 1.7, M.red);
+    this.box(i, uc - 6.15, uc + 5.15, top + 2.45, top + 2.5, 0.05, 1.65, M.white);
+    this.text(i, name, uc - 0.5, top + 2.8, 0.42, 1.71, 'white');
+    // a wave bike rack in front, to the right of the steps
+    for (let w = 0; w < 5; w++) {
+      const u = uc + 5.0 + w * 0.6;
+      this.post(i, u, 4.0, 0.03, 0.85, M.railing);
+      this.post(i, u + 0.3, 4.0, 0.03, 0.85, M.railing);
+    }
+    this.box(i, uc + 5.0, uc + 7.7, this.groundAt(i, uc + 6, 4) - this.g + 0.82, this.groundAt(i, uc + 6, 4) - this.g + 0.87, 3.97, 4.03, M.railing);
+  }
+
+  /** A side door in a concrete stair tower: a dark brown door with a small brown metal canopy and a pad. */
+  stairDoor(x: number, z: number) {
+    const { i, u: uc } = this.nearest(x, z);
+    const gy = this.groundAt(i, uc, 1) - this.g;
+    this.box(i, uc - 0.95, uc + 0.95, gy, gy + 2.45, 0, 0.05, M.brownDoor);
+    this.box(i, uc - 1.4, uc + 1.4, gy + 2.6, gy + 2.78, 0, 1.25, M.brownMetal);
+    this.box(i, uc - 1.4, uc + 1.4, gy - 0.3, gy + 0.05, 0, 1.6, M.concrete);
+  }
+
   /** Height of the ground at a point on a wall (u along it, o out from it). */
   groundAt(i: Wall, u: number, o = 0) {
     const e = this.edge(i);
@@ -90,7 +183,7 @@ export class Kit {
    * A box against wall i: from u0 to u1 along it, h0 to h1 above the building's base, o0 to o1 out from it.
    * `tilt` (radians) leans it about the wall's direction (a roof sloping up toward the outside, for one).
    */
-  box(i: Wall, u0: number, u1: number, h0: number, h1: number, o0: number, o1: number, mat: number, tilt = 0, base = this.b.g) {
+  box(i: Wall, u0: number, u1: number, h0: number, h1: number, o0: number, o1: number, mat: number, tilt = 0, base = this.g) {
     const e = this.edge(i);
     const w = Math.abs(u1 - u0), h = Math.abs(h1 - h0), dp = Math.abs(o1 - o0);
     if (w < 1e-3 || h < 1e-3 || dp < 1e-3) return;
@@ -182,7 +275,7 @@ export class Kit {
   }
 
   /** Lettering on wall i, centred at u, its baseline at h; `style` 'steel' for letters on brick, 'sign' for a fascia. */
-  text(i: Wall, label: string, u: number, h: number, height: number, o: number, style: 'steel' | 'sign', base = this.b.g) {
+  text(i: Wall, label: string, u: number, h: number, height: number, o: number, style: 'steel' | 'sign' | 'white', base = this.g) {
     const e = this.edge(i);
     const cv = document.createElement('canvas');
     const ctx = cv.getContext('2d')!;
@@ -192,7 +285,7 @@ export class Kit {
     cv.width = Math.ceil(tw + px * 0.4); cv.height = Math.ceil(px * 1.3);
     ctx.font = `600 ${px}px "Helvetica Neue", Arial, sans-serif`;
     ctx.textBaseline = 'middle';
-    ctx.fillStyle = style === 'steel' ? '#d9dadb' : '#141414';
+    ctx.fillStyle = style === 'steel' ? '#d9dadb' : style === 'white' ? '#f4f2ee' : '#141414';
     ctx.fillText(label, px * 0.2, cv.height / 2);
     const tex = new THREE.CanvasTexture(cv);
     tex.colorSpace = THREE.SRGBColorSpace;
@@ -306,7 +399,12 @@ function detailMaterial() {
         }
         else if (id < 18.5) { c = vec3(0.42, 0.4, 0.37) * (0.9 + 0.15 * nn); dRough = 0.85; }
         else if (id < 19.5) { float sl = line(q.x, 0.06, 0.012); c = vec3(0.025, 0.027, 0.028) * (1.0 + sl); dRough = 0.5; dMetal = 0.4; }
-        else { float sl = line(q.x, 0.06, 0.012); c = vec3(0.03, 0.1, 0.32) * (1.0 + sl * 0.5); dRough = 0.45; dMetal = 0.3; }
+        else if (id < 20.5) { float sl = line(q.x, 0.06, 0.012); c = vec3(0.03, 0.1, 0.32) * (1.0 + sl * 0.5); dRough = 0.45; dMetal = 0.3; }
+        else if (id < 21.5) { c = vec3(0.22, 0.26, 0.31); dRough = 0.45; dMetal = 0.55; }
+        else if (id < 22.5) { c = vec3(0.3, 0.008, 0.016) * (0.95 + 0.08 * nn); dRough = 0.35; dMetal = 0.25; }
+        else if (id < 23.5) { float pane = step(0.25, q.x) * step(q.x, 0.7) * step(1.4, q.y) * step(q.y, 2.1); c = mix(vec3(0.05, 0.035, 0.03), vec3(0.04, 0.05, 0.055), pane); dRough = mix(0.5, 0.05, pane); }
+        else if (id < 24.5) { c = vec3(0.13, 0.08, 0.06); dRough = 0.5; dMetal = 0.5; }
+        else { float bd = line(q.x, 0.3, 0.012) * smoothstep(40.0, 6.0, length(vBwWorld - cameraPosition)); c = vec3(0.36, 0.33, 0.28) * (0.85 + 0.2 * nn) * (1.0 - bd * 0.12); dRough = 0.9; }
         // snow settles on anything level; rain darkens
         diffuseColor.rgb = c * mix(1.0, 0.85, uWet);
       }`,
@@ -339,7 +437,7 @@ const NEW_CS: LandmarkSpec = {
   // walls laid out piece by piece from photographs are blank to the shader
   edges: { 6: FX_BLANK, 7: FX_BLANK, 8: FX_BLANK, 9: FX_BLANK, 15: FX_BLANK, 16: FX_BLANK, 17: FX_BLANK, 18: FX_BLANK, 19: FX_BLANK, 20: FX_BLANK },
   build(k) {
-    const top = k.b.y - k.b.g;           // main roof, above the base
+    const top = k.b.y - k.g;           // main roof, above the base
     // ---- the entrance tower: the block on the south side, facing Roth Pond. Its south face is edges 7-8
     // (9.5 m); it reaches 8.2 m back into the building. Glass with horizontal fins on all three faces, taller
     // than the brick wings, under a cantilevered roof that reaches out over the entrance toward the pond.
@@ -441,10 +539,71 @@ const NEW_CS: LandmarkSpec = {
   },
 };
 
-export const LANDMARK_SPECS: LandmarkSpec[] = [NEW_CS];
+/**
+ * The Roth Quad dorms (Mount, Hendrix, Gershwin, Whitman, Cardozo), from photographs taken 2026-12-10. Their facades
+ * are the building shader's Roth style; here: the main entrances with the hall's name (Mount's door is mapped; Hendrix
+ * is the same design, so its entrance is in the same corner) and a stair-tower door at every mapped door.
+ */
+const MAIN_DOORS: Record<string, { at: [number, number]; name: string }> = {
+  'Mount College': { at: [-122, 265], name: 'MOUNT HALL' },
+  'Hendrix College': { at: [-4, 242], name: 'HENDRIX HALL' },
+};
+
+const ROTH: LandmarkSpec = {
+  match: /^(Mount|Hendrix|Gershwin|Whitman|Cardozo) College$/i,
+  style: 6, wall: '#b8ab98', roof: '#5a5b5e', floor: 3.0,
+  edges: {},
+  build(k) {
+    // the facade's relief, as the photographs show it: a thick slab band over the recessed plinth, a projecting
+    // concrete spandrel band at each floor and a deep fascia, all set forward of the window ribbons; full-height
+    // piers at the ends of the long faces. Heights match the facade shader's layout (buildings.ts, style 6).
+    const top = k.b.y - k.g;
+    const plinth = 1.75, slab = 0.55, fasc = 1.05;
+    const nF = Math.max(2, Math.floor((top - plinth - slab - fasc) / 2.9 + 0.4));
+    const fh = (top - plinth - slab - fasc) / nF;
+    for (const f of faces(k.ring)) {
+      if (f.L <= 6) continue;
+      for (const e of f.edges) {
+        const L = k.edge(e).len;
+        if (L < 0.8) continue;
+        k.box(e, 0, L, plinth, plinth + slab, 0, 0.3, M.concrete);
+        for (let fl = 1; fl < nF; fl++) {
+          const h = plinth + slab + fl * fh - fh * 0.32;
+          k.box(e, 0, L, h, h + fh * 0.32, 0, 0.18, M.concrete);
+        }
+        k.box(e, 0, L, top - fasc, top, 0, 0.24, M.concrete);
+        k.box(e, -0.02, L + 0.02, top - 0.05, top + 0.08, 0, 0.3, M.brownMetal);
+      }
+      if (f.L > 12) {
+        const pw = Math.min(2.3, f.L * 0.12);
+        const first = f.edges[0], last = f.edges[f.edges.length - 1];
+        k.box(first, 0, Math.min(pw, k.edge(first).len), plinth, top, 0, 0.35, M.concrete);
+        const ll = k.edge(last).len;
+        k.box(last, Math.max(0, ll - pw), ll, plinth, top, 0, 0.35, M.concrete);
+      }
+    }
+    const main = MAIN_DOORS[k.b.n ?? ''];
+    if (main) k.mainEntrance(main.at[0], main.at[1], main.name);
+    for (const d of k.doors) {
+      if (main && Math.hypot(d.x - main.at[0], d.z - main.at[1]) < 8) continue;
+      k.stairDoor(d.x, d.z);
+    }
+  },
+};
+
+export const LANDMARK_SPECS: LandmarkSpec[] = [NEW_CS, ROTH];
 
 /** Paved courtyards and the like, drawn into the ground layer (local-frame rings). */
 const AREAS: { match: RegExp; areas: (k: Kit) => { k: string; r: number[] }[] }[] = [
+  {
+    match: /^(Mount|Hendrix) College$/i,
+    areas: (k) => {
+      const main = MAIN_DOORS[k.b.n ?? ''];
+      if (!main) return [];
+      const { i, u } = k.nearest(main.at[0], main.at[1]);
+      return [{ k: 'parking', r: [...k.at(i, u - 17, 0.2), ...k.at(i, u + 9, 0.2), ...k.at(i, u + 9, 13), ...k.at(i, u - 17, 13)] }];
+    },
+  },
   {
     match: /^New Computer Science$/i,
     // the courtyard's pavers: up to the stair door and along the south wing, the planting bed left out
@@ -469,7 +628,7 @@ export function landmarkFor(b: Building): LandmarkSpec | undefined {
 }
 
 /** Builds every landmark's pieces into one mesh (plus its lettering). */
-export function buildLandmarks(doc: CampusDoc, surface: Surface) {
+export function buildLandmarks(doc: CampusDoc, surface: Surface, doors: { x: number; z: number; tags: Record<string, string> }[] = []) {
   const group = new THREE.Group();
   group.name = 'landmarks';
   const mat = detailMaterial();
@@ -477,6 +636,7 @@ export function buildLandmarks(doc: CampusDoc, surface: Surface) {
     const spec = landmarkFor(b);
     if (!spec?.build) continue;
     const k = new Kit(b, surface);
+    k.doors = doors.filter((d) => k.nearest(d.x, d.z).d < 2.5);
     spec.build(k);
     const mesh = new THREE.Mesh(k.geometry(), mat);
     mesh.castShadow = true;

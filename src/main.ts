@@ -94,7 +94,7 @@ async function main() {
     return;
   }
   try {
-    engine = new Engine(canvas, campus.doc, campus.ground, campus.trees);
+    engine = new Engine(canvas, campus.doc, campus.ground, campus.trees, campus.furniture);
   } catch (e) {
     hud.fail(`This device could not start the 3D view (${e}). WebGL 2 is required.`);
     return;

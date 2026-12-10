@@ -72,7 +72,7 @@ export class Engine {
   readonly layers: LiveLayer[] = [];
   fps = 60;
 
-  constructor(private canvas: HTMLCanvasElement, private doc: CampusDoc, ground: Heightfield, trees: Trees) {
+  constructor(private canvas: HTMLCanvasElement, private doc: CampusDoc, ground: Heightfield, trees: Trees, furniture: { k: string; x: number; z: number; [tag: string]: unknown }[] = []) {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance', stencil: false, depth: true, alpha: false });
     this.tier = detectTier(this.renderer);
     this.renderer.setPixelRatio(this.tier.pixelRatio);
@@ -97,7 +97,8 @@ export class Engine {
     const b = buildBuildings(doc, this.surface);
     this.chunks = b.chunks;
     this.scene.add(b.group);
-    this.scene.add(buildLandmarks(doc, this.surface));
+    const doors = furniture.filter((f) => f.k === 'entrance').map((f) => ({ x: f.x, z: f.z, tags: f as unknown as Record<string, string> }));
+    this.scene.add(buildLandmarks(doc, this.surface, doors));
     this.trees = new TreeSystem(trees, this.surface, { nearDist: this.tier.treeNear, keep: this.tier.treeKeep, extent: doc.extent, detail: this.tier.name === 'high' ? 4 : 3, capacity: 3500 });
     this.scene.add(this.trees.group);
     this.lampMesh = this.buildLamps(g.lamps);
