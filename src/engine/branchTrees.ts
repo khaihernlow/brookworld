@@ -70,7 +70,7 @@ function clump(B: Builder, c: V, r: number, flat: number, rand: () => number, ki
 }
 
 /** A broadleaf (oak, maple): a trunk to about 40% of its height, then limbs that divide down to twigs. */
-function growBroadleaf(seed: number, detail: number): { geo: THREE.BufferGeometry; radius: number } {
+function growBroadleaf(seed: number, detail: number) {
   const rand = rng(seed * 7919 + 13);
   const B: Builder = { pos: [], nrm: [], kind: [], lvl: [] };
   const maxDepth = detail;
@@ -115,7 +115,7 @@ function growBroadleaf(seed: number, detail: number): { geo: THREE.BufferGeometr
 }
 
 /** A pine: a tall, nearly bare trunk; short branches in the upper part with clumps of needles. */
-function growPine(seed: number): { geo: THREE.BufferGeometry; radius: number } {
+function growPine(seed: number) {
   const rand = rng(seed * 104729 + 7);
   const B: Builder = { pos: [], nrm: [], kind: [], lvl: [] };
   const lean = new THREE.Vector3((rand() - 0.5) * 0.12, 1, (rand() - 0.5) * 0.12).normalize();
@@ -147,6 +147,13 @@ function growPine(seed: number): { geo: THREE.BufferGeometry; radius: number } {
 }
 
 function finish(B: Builder) {
+  // wood first, foliage after, so out of season the leaves are simply not drawn (drawRange stops at the wood)
+  const tris = B.kind.length / 3, order: number[] = [];
+  for (let t = 0; t < tris; t++) if (B.kind[t * 3] === 0) order.push(t);
+  const wood = order.length * 3;
+  for (let t = 0; t < tris; t++) if (B.kind[t * 3] !== 0) order.push(t);
+  const re = (a: number[], n: number) => { const o: number[] = []; for (const t of order) for (let k = 0; k < 3 * n; k++) o.push(a[t * 3 * n + k]); return o; };
+  B = { pos: re(B.pos, 3), nrm: re(B.nrm, 3), kind: re(B.kind, 1), lvl: re(B.lvl, 1) };
   const g = new THREE.BufferGeometry();
   // normalise: height 1; measure the crown's radius
   let maxY = 0, maxR = 0;
@@ -157,7 +164,7 @@ function finish(B: Builder) {
   g.setAttribute('normal', new THREE.Float32BufferAttribute(B.nrm, 3));
   g.setAttribute('aKind', new THREE.Float32BufferAttribute(B.kind, 1));
   g.setAttribute('aLvl', new THREE.Float32BufferAttribute(B.lvl, 1));
-  return { geo: g, radius: maxR * s };
+  return { geo: g, radius: maxR * s, wood };
 }
 
 const VERT_HEADER = /* glsl */ `
@@ -230,10 +237,16 @@ export interface BranchTreeData { x: Float32Array; y: Float32Array; z: Float32Ar
 
 export class BranchTrees {
   readonly group = new THREE.Group();
-  private meshes: { mesh: THREE.Mesh; geo: THREE.InstancedBufferGeometry; iPos: THREE.InstancedBufferAttribute; iShape: THREE.InstancedBufferAttribute; ever: boolean }[] = [];
+  private meshes: { mesh: THREE.Mesh; geo: THREE.InstancedBufferGeometry; iPos: THREE.InstancedBufferAttribute; iShape: THREE.InstancedBufferAttribute; ever: boolean; wood: number }[] = [];
+  /** Within this distance a broadleaf gets its finest twigs; beyond, a form one division coarser (they would be
+   *  thinner than a pixel there: costly, and they crawl as the view moves). */
+  private readonly lodDist = 48;
+  private broadLo: number[] = [];
+  private leafy = -1;
+  private sigs: number[] = [];
   private grid = new Map<string, number[]>();
   private readonly cell = 40;
-  private lastX = 1e9; private lastZ = 1e9;
+  private lastX = 1e9; private lastY = 0; private lastZ = 1e9;
   private broad: number[] = []; private pine: number[] = [];
 
   constructor(private d: BranchTreeData, readonly radius: number, capacity: number, detail: number) {
@@ -245,8 +258,9 @@ export class BranchTrees {
       l.push(i);
     }
     const forms = [
-      ...[1, 2, 3, 4, 5, 6].map((s) => ({ ...growBroadleaf(s, detail), ever: false })),
-      ...[1, 2, 3].map((s) => ({ ...growPine(s), ever: true })),
+      ...[1, 2, 3, 4, 5, 6].map((s) => ({ ...growBroadleaf(s, detail), ever: false, lo: false })),
+      ...[1, 2, 3].map((s) => ({ ...growPine(s), ever: true, lo: false })),
+      ...[1, 2, 3, 4, 5, 6].map((s) => ({ ...growBroadleaf(s, Math.max(2, detail - 1)), ever: false, lo: true })),
     ];
     forms.forEach((f, idx) => {
       const geo = new THREE.InstancedBufferGeometry();
@@ -269,8 +283,8 @@ export class BranchTrees {
       mesh.receiveShadow = true;
       mesh.frustumCulled = false;
       this.group.add(mesh);
-      this.meshes.push({ mesh, geo, iPos, iShape, ever: f.ever });
-      (f.ever ? this.pine : this.broad).push(idx);
+      this.meshes.push({ mesh, geo, iPos, iShape, ever: f.ever, wood: f.wood });
+      (f.ever ? this.pine : f.lo ? this.broadLo : this.broad).push(idx);
     });
   }
 
@@ -301,34 +315,54 @@ export class BranchTrees {
     return m;
   }
 
-  /** Re-chooses the trees near the camera when it has moved far enough. */
-  update(camera: THREE.Camera) {
-    const cx = camera.position.x, cz = camera.position.z;
-    if (Math.hypot(cx - this.lastX, cz - this.lastZ) < 12) return;
-    this.lastX = cx; this.lastZ = cz;
+  /** Re-chooses the trees near the camera when it has moved far enough; true if the set changed. */
+  update(camera: THREE.Camera): boolean {
+    // bare season: draw only the wood of the broadleaves
+    const leafy = U.uLeaf.value >= 0.03 ? 1 : 0;
+    if (leafy !== this.leafy) {
+      this.leafy = leafy;
+      for (const m of this.meshes) if (!m.ever) m.geo.drawRange.count = leafy ? Infinity : m.wood;
+    }
+    const cx = camera.position.x, cy = camera.position.y, cz = camera.position.z;
+    if (Math.hypot(cx - this.lastX, cy - this.lastY, cz - this.lastZ) < 8) return false;
+    this.lastX = cx; this.lastY = cy; this.lastZ = cz;
     const R = this.radius, R2 = R * R, d = this.d;
-    const counts = new Array(this.meshes.length).fill(0);
+    const nm = this.meshes.length;
+    const counts = new Array(nm).fill(0), sig = new Array(nm).fill(0);
     const cap = this.meshes[0].iPos.count;
+    const picked: number[][] = Array.from({ length: nm }, () => []);
     const c0x = Math.floor((cx - R) / this.cell), c1x = Math.floor((cx + R) / this.cell);
     const c0z = Math.floor((cz - R) / this.cell), c1z = Math.floor((cz + R) / this.cell);
     for (let gx = c0x; gx <= c1x; gx++) for (let gz = c0z; gz <= c1z; gz++) {
       for (const i of this.grid.get(`${gx},${gz}`) ?? []) {
-        const dx = d.x[i] - cx, dz = d.z[i] - cz;
-        if (dx * dx + dz * dz > R2) continue;
-        const pool = d.ever[i] ? this.pine : this.broad;
+        // true distance, as the far mesh measures it (trees.ts), so from high above there are none
+        const dx = d.x[i] - cx, dy = d.y[i] - cy, dz = d.z[i] - cz;
+        if (dx * dx + dy * dy + dz * dz > R2) continue;
+        const pool = d.ever[i] ? this.pine : dx * dx + dy * dy + dz * dz < this.lodDist * this.lodDist ? this.broad : this.broadLo;
         const mi = pool[Math.floor(d.seed[i] * 997) % pool.length];
-        const m = this.meshes[mi];
-        const k = counts[mi];
-        if (k >= cap) continue;
-        m.iPos.setXYZ(k, d.x[i], d.y[i], d.z[i]);
-        m.iShape.setXYZW(k, d.h[i], d.r[i], d.seed[i], d.ever[i]);
-        counts[mi] = k + 1;
+        if (counts[mi] >= cap) continue;
+        picked[mi].push(i);
+        counts[mi]++;
+        sig[mi] = (sig[mi] * 31 + i + 1) % 2147483647;
       }
     }
+    // upload only the forms whose trees changed, and only the part in use: re-sending every buffer whenever the
+    // camera moved a few metres stalled the GPU driver and forced a shadow redraw each time
+    let changed = false;
     this.meshes.forEach((m, mi) => {
-      m.geo.instanceCount = counts[mi];
-      m.iPos.needsUpdate = true;
-      m.iShape.needsUpdate = true;
+      if (sig[mi] === this.sigs[mi] && counts[mi] === m.geo.instanceCount) return;
+      this.sigs[mi] = sig[mi];
+      changed = true;
+      const ids = picked[mi];
+      ids.forEach((i, k) => {
+        m.iPos.setXYZ(k, d.x[i], d.y[i], d.z[i]);
+        m.iShape.setXYZW(k, d.h[i], d.r[i], d.seed[i], d.ever[i]);
+      });
+      m.geo.instanceCount = ids.length;
+      if (!ids.length) return;
+      m.iPos.clearUpdateRanges(); m.iPos.addUpdateRange(0, ids.length * 3); m.iPos.needsUpdate = true;
+      m.iShape.clearUpdateRanges(); m.iShape.addUpdateRange(0, ids.length * 4); m.iShape.needsUpdate = true;
     });
+    return changed;
   }
 }

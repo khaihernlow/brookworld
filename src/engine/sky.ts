@@ -213,6 +213,28 @@ export class SkySystem {
   }
 
   /** Brings the whole sky to a moment and a weather. `force` re-renders the light probes now (after a time jump). */
+  private atmKey = '';
+  private atm: { sT: number[]; zen: number[]; zenM: number[]; cloudT: number[]; fog: number[]; toSun: number[] } | null = null;
+
+  private integrate(sunD: THREE.Vector3, moonD: THREE.Vector3, moonI: number) {
+    const s: [number, number, number] = [sunD.x, sunD.y, sunD.z], m: [number, number, number] = [moonD.x, moonD.y, moonD.z];
+    const fog = [0, 0, 0];
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * Math.PI * 2;
+      const r = skyRadiance([Math.cos(a) * 0.995, 0.1, Math.sin(a) * 0.995], s, SUN_I, this.mieK, 0.76);
+      const rm = skyRadiance([Math.cos(a) * 0.995, 0.1, Math.sin(a) * 0.995], m, moonI, this.mieK, 0.76);
+      for (let c = 0; c < 3; c++) fog[c] += (r[c] + rm[c]) / 6;
+    }
+    return {
+      sT: transmittance(s, this.mieK),
+      zen: skyRadiance([0, 1, 0], s, SUN_I, this.mieK, 0.76),
+      zenM: skyRadiance([0, 1, 0], m, moonI, this.mieK, 0.76),
+      cloudT: transmittance(s, this.mieK, 1500),
+      fog,
+      toSun: skyRadiance([sunD.x, Math.max(0.08, sunD.y), sunD.z], s, SUN_I, this.mieK, 0.76),
+    };
+  }
+
   update(sky: Sky, w: WeatherState, camera: THREE.Camera, simDtS: number, force: boolean) {
     const sunD = dirFromAltAz(sky.sun.alt, sky.sun.az, new THREE.Vector3());
     const moonD = dirFromAltAz(sky.moon.alt, sky.moon.az, new THREE.Vector3());
@@ -244,11 +266,15 @@ export class SkySystem {
     U.uWind.value.set(Math.sin(toward) * w.windMps, -Math.cos(toward) * w.windMps);
 
     // the Sun's light at the ground, and when it is gone, the Moon's
-    const sT = transmittance([sunD.x, sunD.y, sunD.z], this.mieK);
     const day = smooth(-4, 6, altDeg);
     const sunVisible = smooth(-1.2, 1.5, altDeg);
     const moonUp = smooth(-1, 6, (sky.moon.alt * 180) / Math.PI);
     const moonI = SUN_I * 4e-6 * sky.moon.illum * moonUp * 9; // a night-adapted eye's moonlight
+    // the scattering integrals depend only on the Sun, the Moon and the haze, which change slowly: computed again
+    // only when they have moved (they were sixteen ray marches every frame)
+    const key = [sunD.x, sunD.y, sunD.z, moonD.x, moonD.y, moonD.z].map((v) => v.toFixed(3)).join() + `|${this.mieK.toPrecision(3)}|${moonI.toPrecision(3)}`;
+    if (key !== this.atmKey) { this.atmKey = key; this.atm = this.integrate(sunD, moonD, moonI); }
+    const { sT, zen, zenM, cloudT, fog, toSun } = this.atm!;
     this.skyU.uMoonI.value = moonI;
     const moonL = 0.09 * sky.moon.illum * moonUp; // directional moonlight, brightened like a night film
     const useMoon = altDeg < -3;
@@ -272,9 +298,6 @@ export class SkySystem {
     U.uGlow.value.setRGB(0.024, 0.019, 0.015).multiplyScalar(glow);
 
     // light on clouds
-    const zen = skyRadiance([0, 1, 0], [sunD.x, sunD.y, sunD.z], SUN_I, this.mieK, 0.76);
-    const zenM = skyRadiance([0, 1, 0], [moonD.x, moonD.y, moonD.z], moonI, this.mieK, 0.76);
-    const cloudT = transmittance([sunD.x, sunD.y, sunD.z], this.mieK, 1500);
     this.skyU.uCloudSun.value.setRGB(cloudT[0], cloudT[1], cloudT[2]).multiplyScalar(SUN_I * 0.16 * smooth(-3, 2, altDeg))
       .add(new THREE.Color(0.5, 0.55, 0.7).multiplyScalar(moonL * 0.25 * (1 - day)));
     this.skyU.uCloudAmb.value.setRGB(zen[0] + zenM[0], zen[1] + zenM[1], zen[2] + zenM[2]).multiplyScalar(1.25)
@@ -282,13 +305,6 @@ export class SkySystem {
     this.skyU.uZenith.value.setRGB(zen[0], zen[1], zen[2]);
 
     // haze colour: the sky near the horizon, averaged around it
-    const fog = [0, 0, 0];
-    for (let i = 0; i < 6; i++) {
-      const a = (i / 6) * Math.PI * 2;
-      const r = skyRadiance([Math.cos(a) * 0.995, 0.1, Math.sin(a) * 0.995], [sunD.x, sunD.y, sunD.z], SUN_I, this.mieK, 0.76);
-      const rm = skyRadiance([Math.cos(a) * 0.995, 0.1, Math.sin(a) * 0.995], [moonD.x, moonD.y, moonD.z], moonI, this.mieK, 0.76);
-      for (let c = 0; c < 3; c++) fog[c] += (r[c] + rm[c]) / 6;
-    }
     const fogC = new THREE.Color(fog[0], fog[1], fog[2]);
     // under a deck of cloud the haze is the grey of its base
     const base = this.skyU.uCloudAmb.value as THREE.Color;
@@ -297,7 +313,6 @@ export class SkySystem {
     fogC.add(new THREE.Color(U.uGlow.value).multiplyScalar(1.6));
     fogC.add(new THREE.Color(0.002, 0.0025, 0.004).multiplyScalar(U.uNight.value));
     U.uFogColor.value.copy(fogC);
-    const toSun = skyRadiance([sunD.x, Math.max(0.08, sunD.y), sunD.z], [sunD.x, sunD.y, sunD.z], SUN_I, this.mieK, 0.76);
     U.uSunScatter.value.setRGB(Math.max(0, toSun[0] - fog[0]), Math.max(0, toSun[1] - fog[1]), Math.max(0, toSun[2] - fog[2]))
       .multiplyScalar(0.45 * (1 - overcast));
     // extinction from visibility (Koschmieder), a little lighter than life so the far campus stays legible

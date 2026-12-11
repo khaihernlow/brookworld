@@ -61,12 +61,13 @@ export class Post {
     this.composer.addPass(new RenderPass(scene, camera));
     if (opts.ao !== 'off') {
       const ao = new N8AOPostPass(scene, camera, 1, 1);
-      ao.configuration.aoRadius = 4.0;
-      ao.configuration.distanceFalloff = 1.5;
-      ao.configuration.intensity = 2.2;
+      // a tight radius: contact shading where things meet, without the blotchy halos a wide one leaves
+      ao.configuration.aoRadius = 2.4;
+      ao.configuration.distanceFalloff = 1.0;
+      ao.configuration.intensity = 2.0;
       ao.configuration.aoSamples = opts.ao === 'full' ? 12 : 8;
-      ao.configuration.denoiseSamples = opts.ao === 'full' ? 8 : 4;
-      ao.configuration.denoiseRadius = 10;
+      ao.configuration.denoiseSamples = opts.ao === 'full' ? 8 : 6;
+      ao.configuration.denoiseRadius = 8;
       ao.configuration.halfRes = opts.ao === 'half';
       ao.configuration.gammaCorrection = false;
       ao.configuration.color = new THREE.Color(0, 0, 0);

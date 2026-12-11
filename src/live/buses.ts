@@ -6,6 +6,24 @@ import { FULL, SHUTTLE, busGeometry, busMaterial } from '../engine/busModel.ts';
 import { patchMaterial } from '../engine/shared.ts';
 import { RoadGraph, matchRoute, type Pt } from './mapmatch.ts';
 
+const BLOB_GEO = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
+let blobMat: THREE.MeshBasicMaterial | null = null;
+/** A rounded, soft-edged dark patch: the shadow a vehicle casts on the road under an overcast or high sky. */
+function blobMaterial() {
+  if (blobMat) return blobMat;
+  const c = document.createElement('canvas');
+  c.width = 64; c.height = 128;
+  const ctx = c.getContext('2d')!;
+  // the alpha map reads the green channel: white where the shadow is
+  ctx.fillStyle = '#000'; ctx.fillRect(0, 0, 64, 128);
+  ctx.filter = 'blur(9px)';
+  ctx.fillStyle = '#fff';
+  ctx.beginPath(); ctx.roundRect(14, 14, 36, 100, 10); ctx.fill();
+  const tex = new THREE.CanvasTexture(c);
+  blobMat = new THREE.MeshBasicMaterial({ color: 0x000000, alphaMap: tex, transparent: true, opacity: 0.6, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+  return blobMat;
+}
+
 /**
  * Stony Brook's campus buses, live from ETA Spot (stonybrook.etaspot.net).
  *
@@ -251,8 +269,15 @@ export class BusLayer implements LiveLayer {
       let b = this.buses.get(id);
       if (!b) {
         const mesh = new THREE.Mesh(this.geometryFor(info.route, shuttle), this.material);
-        mesh.castShadow = true;
+        // a soft shadow on the road under it, so the sun's shadow map need not be re-rendered as buses move
+        mesh.castShadow = false;
         mesh.receiveShadow = true;
+        const sz = shuttle ? SHUTTLE : FULL;
+        const blob = new THREE.Mesh(BLOB_GEO, blobMaterial());
+        blob.scale.set(sz.width + 1.0, 1, sz.length + 1.4);
+        blob.position.y = 0.05;
+        blob.renderOrder = -1;
+        mesh.add(blob);
         mesh.userData.busId = id;
         this.group.add(mesh);
         const label = document.createElement('button');

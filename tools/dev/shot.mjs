@@ -24,7 +24,7 @@ const browser = await chromium.launch({
 });
 const ctx = await browser.newContext({
   viewport: { width: +(opt.w ?? (mobile ? 390 : 1600)), height: +(opt.h ?? (mobile ? 844 : 900)) },
-  deviceScaleFactor: mobile ? 3 : 1, isMobile: mobile, hasTouch: mobile,
+  deviceScaleFactor: +(opt.dpr ?? (mobile ? 3 : 1)), isMobile: mobile, hasTouch: mobile,
 });
 for (const [name, query] of shots) {
   const page = await ctx.newPage();
@@ -37,7 +37,31 @@ for (const [name, query] of shots) {
   await page.waitForSelector('#loader.done', { timeout: 120000 }).catch(() => errors.push('loader never finished'));
   await page.waitForTimeout(+(opt.wait ?? 5000));
   // --js="code": run in the page (window.bw is the engine, clock and data), then let it settle
-  if (opt.js) { const r = await page.evaluate(opt.js).catch((e) => `js error: ${e.message}`); if (r !== undefined) console.log('   js:', JSON.stringify(r)); await page.waitForTimeout(3000); }
+  // --cpuprofile: record a JavaScript CPU profile around --js and print the functions with the most self time
+  let cdp = null;
+  if (opt.cpuprofile) { cdp = await page.context().newCDPSession(page); await cdp.send('Profiler.enable'); await cdp.send('Profiler.setSamplingInterval', { interval: 200 }); await cdp.send('Profiler.start'); }
+  if (opt.js) { const r = await page.evaluate(opt.js).catch((e) => `js error: ${e.message}`); if (r !== undefined) console.log('   js:', JSON.stringify(r)); }
+  if (cdp) {
+    const { profile } = await cdp.send('Profiler.stop');
+    const self = new Map(), byId = new Map(profile.nodes.map((n) => [n.id, n]));
+    const dts = profile.timeDeltas; let total = 0;
+    profile.samples.forEach((id, i) => { const n = byId.get(id); const f = n.callFrame; const k = `${f.functionName || '(anon)'} ${f.url.split('/').pop()}:${f.lineNumber + 1}`; self.set(k, (self.get(k) ?? 0) + dts[i] / 1000); total += dts[i] / 1000; });
+    console.log(`   cpu profile: ${total.toFixed(0)} ms`);
+    for (const [k, v] of [...self].sort((a, b) => b[1] - a[1]).slice(0, +(opt.top ?? 18))) console.log(`   ${v.toFixed(0).padStart(7)} ms  ${k}`);
+    // --stack=fnName: the call chains that lead to it, by time
+    if (opt.stack) {
+      const parent = new Map(); for (const n of profile.nodes) for (const c of n.children ?? []) parent.set(c, n.id);
+      const chains = new Map();
+      profile.samples.forEach((id, i) => {
+        const n = byId.get(id); if (n.callFrame.functionName !== opt.stack) return;
+        const parts = []; let p = parent.get(id);
+        while (p !== undefined && parts.length < 9) { const f = byId.get(p).callFrame; parts.push(`${f.functionName || '(anon)'}:${f.lineNumber + 1}`); p = parent.get(p); }
+        const k = parts.join(' < '); chains.set(k, (chains.get(k) ?? 0) + dts[i] / 1000);
+      });
+      for (const [k, v] of [...chains].sort((a, b) => b[1] - a[1]).slice(0, 6)) console.log(`   ${v.toFixed(0).padStart(7)} ms  ${k}`);
+    }
+  }
+  if (opt.js) await page.waitForTimeout(3000);
   const info = await page.evaluate(() => {
     const bw = window.bw;
     if (!bw) return null;

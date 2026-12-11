@@ -47,7 +47,8 @@ const TREE_TRANSFORM = /* glsl */ `
   float a = seed * 6.2831;
   p.xz = mat2(cos(a), -sin(a), sin(a), cos(a)) * p.xz;
   transformed = p + iPos;
-  float d = distance(iPos.xz, cameraPosition.xz);
+  // true distance, so from high above every tree is a far one
+  float d = distance(iPos, cameraPosition);
 #ifdef TREE_NEAR
   if (d > uNearDist) transformed = iPos;
 #else
@@ -102,11 +103,16 @@ varying float vPart; varying vec4 vShape; varying vec3 vLocal; varying float vRe
 /** Bare deciduous crowns are lace: most of the shell is cut away, so the branches' tracery shows and light comes through. */
 const TREE_LACE = /* glsl */ `
   if (vPart > 0.5 && vShape.w < 0.5) {
-    float cover = mix(0.36, 1.02, uLeaf);
 #ifdef TREE_NEAR
+    float cover = mix(0.36, 1.02, uLeaf);
     float lace = bwNoise(vLocal.xz * 9.0 + vLocal.y * 6.0 + vShape.z * 50.0) * 0.55 + bwNoise(vLocal.xy * 21.0 + vShape.z * 20.0) * 0.45;
 #else
-    float lace = bwNoise(vLocal.xz * 3.0 + vLocal.y * 2.0 + vShape.z * 50.0) * 0.35 + bwHash(gl_FragCoord.xy + vShape.z * 13.0) * 0.65;
+    // a bare crown is open tracery from the ground nearby; from far off or high above, the twigs of a whole wood
+    // merge into a soft grey-brown mass with the floor glimpsed through it, not a sieve
+    float farK = smoothstep(180.0, 650.0, distance(vBwWorld, cameraPosition));
+    float cover = mix(mix(0.34, 0.64, farK), 1.02, uLeaf);
+    // fixed to the tree, not the screen: a per-pixel random cut made every far crown fizz as the view moved
+    float lace = bwNoise(vLocal.xz * 3.0 + vLocal.y * 2.0 + vShape.z * 50.0) * 0.55 + bwNoise(vLocal.xz * 7.0 - vLocal.y * 5.0 + vShape.z * 9.0) * 0.45;
 #endif
     if (lace > cover) discard;
   }
@@ -124,7 +130,13 @@ const TREE_COLOR = /* glsl */ `
   } else {
     vec3 summer = mix(vec3(0.045, 0.1, 0.025), vec3(0.08, 0.13, 0.035), h1);
     vec3 autumn = h2 < 0.33 ? vec3(0.45, 0.12, 0.03) : h2 < 0.66 ? vec3(0.5, 0.3, 0.04) : vec3(0.3, 0.17, 0.06);
+#ifdef TREE_NEAR
     vec3 bare = vec3(0.11, 0.095, 0.085) * (0.85 + 0.3 * h2);
+#else
+    // twigs against the sky are grey; a whole wood over leaf litter, from afar, takes the floor's tone
+    float farC = smoothstep(180.0, 650.0, distance(vBwWorld, cameraPosition));
+    vec3 bare = mix(vec3(0.11, 0.095, 0.085), vec3(0.118, 0.095, 0.074), farC) * (0.88 + 0.24 * h2);
+#endif
     c = mix(summer, autumn, uAutumn);
     c = mix(bare, c, smoothstep(0.15, 0.6, uLeaf));
   }
@@ -149,7 +161,7 @@ export class TreeSystem {
     this.uniforms.uNearDist.value = opts.nearDist;
     const nearGeo = unitGeometry(true);
     const farGeo = unitGeometry(false);
-    const CELL = 260;
+    const CELL = 340;
     const [x0, , z0] = opts.extent;
     const cells = new Map<string, number[]>();
     const all: number[] = [];
@@ -202,21 +214,19 @@ export class TreeSystem {
     this.farMat = this.material(false);
     this.nearDepth = this.depthMaterial(true);
     this.farDepth = this.depthMaterial(false);
-    void nearGeo; void cells;
-    const far = mkMesh(farGeo, all, false);
+    void nearGeo;
+    // the far mesh in cells, so the ones out of view are not drawn at all
+    for (const ids of cells.values()) this.group.add(mkMesh(farGeo, ids, false).mesh);
     // near the camera: trees with trunks, limbs and twigs (branchTrees.ts); the far mesh hides them
-    const fp = (far.mesh.geometry as THREE.InstancedBufferGeometry).getAttribute('iPos') as THREE.InstancedBufferAttribute;
-    const fs = (far.mesh.geometry as THREE.InstancedBufferGeometry).getAttribute('iShape') as THREE.InstancedBufferAttribute;
-    const n = fp.count;
+    const { pos: fp, shape: fs } = attrs(all);
+    const n = all.length;
     const bd = { x: new Float32Array(n), y: new Float32Array(n), z: new Float32Array(n), h: new Float32Array(n), r: new Float32Array(n), seed: new Float32Array(n), ever: new Uint8Array(n), count: n };
     for (let i = 0; i < n; i++) {
-      bd.x[i] = fp.getX(i); bd.y[i] = fp.getY(i); bd.z[i] = fp.getZ(i);
-      bd.h[i] = fs.getX(i); bd.r[i] = fs.getY(i); bd.seed[i] = fs.getZ(i); bd.ever[i] = fs.getW(i);
+      bd.x[i] = fp[i * 3]; bd.y[i] = fp[i * 3 + 1]; bd.z[i] = fp[i * 3 + 2];
+      bd.h[i] = fs[i * 4]; bd.r[i] = fs[i * 4 + 1]; bd.seed[i] = fs[i * 4 + 2]; bd.ever[i] = fs[i * 4 + 3];
     }
     this.branches = new BranchTrees(bd, opts.nearDist, opts.capacity ?? 3000, opts.detail ?? 4);
     this.group.add(this.branches.group);
-    far.mesh.frustumCulled = false;
-    this.group.add(far.mesh);
   }
 
   private nearMat!: THREE.MeshStandardMaterial;
@@ -263,8 +273,8 @@ export class TreeSystem {
     return m;
   }
 
-  /** Shows the detailed cells near the camera; the far mesh takes the rest. */
-  update(camera: THREE.Camera) {
-    this.branches.update(camera);
+  /** Shows the detailed trees near the camera; the far mesh takes the rest. True if the near set changed. */
+  update(camera: THREE.Camera): boolean {
+    return this.branches.update(camera);
   }
 }

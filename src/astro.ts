@@ -98,12 +98,30 @@ export function equatorialBasis(lst: number, lat: number): number[] {
 }
 
 /** Hour of day (fractional) and day of year in a time zone. */
+const clockFmt = new Map<string, Intl.DateTimeFormat>();
+const offsetCache = new Map<string, number>();
+/** The time zone's offset from UTC at `ms`, in ms. Offsets change only on the hour, so one lookup per hour. */
+function tzOffset(ms: number, tz: string) {
+  const key = `${tz}|${Math.floor(ms / 3600000)}`;
+  let off = offsetCache.get(key);
+  if (off === undefined) {
+    let f = clockFmt.get(tz);
+    if (!f) clockFmt.set(tz, (f = new Intl.DateTimeFormat('en-US', { timeZone: tz, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric' })));
+    const parts = f.formatToParts(new Date(ms));
+    const get = (t: string) => +(parts.find((p) => p.type === t)?.value ?? '0');
+    off = Date.UTC(get('year'), get('month') - 1, get('day'), get('hour'), get('minute'), get('second')) - Math.floor(ms / 1000) * 1000;
+    if (offsetCache.size > 64) offsetCache.clear();
+    offsetCache.set(key, off);
+  }
+  return off;
+}
+
 export function localClock(ms: number, tz: string) {
-  const parts = new Intl.DateTimeFormat('en-US', { timeZone: tz, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric', weekday: 'short' }).formatToParts(new Date(ms));
-  const get = (t: string) => parts.find((p) => p.type === t)?.value ?? '0';
-  const y = +get('year'), mo = +get('month'), d = +get('day');
-  const hour = +get('hour') + +get('minute') / 60 + +get('second') / 3600;
+  // the wall clock, as UTC fields of a shifted date (a formatter per call cost a few ms a frame)
+  const t = new Date(ms + tzOffset(ms, tz));
+  const y = t.getUTCFullYear(), mo = t.getUTCMonth() + 1, d = t.getUTCDate();
+  const hour = t.getUTCHours() + t.getUTCMinutes() / 60 + (t.getUTCSeconds() + t.getUTCMilliseconds() / 1000) / 3600;
   const doy = Math.round((Date.UTC(y, mo - 1, d) - Date.UTC(y, 0, 0)) / DAY_MS);
-  const weekday = get('weekday');
-  return { hour, doy, month: mo, day: d, year: y, weekend: weekday === 'Sat' || weekday === 'Sun' };
+  const wd = t.getUTCDay();
+  return { hour, doy, month: mo, day: d, year: y, weekend: wd === 0 || wd === 6 };
 }

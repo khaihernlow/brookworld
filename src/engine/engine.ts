@@ -61,7 +61,8 @@ export class Engine {
   private frameTimes: number[] = [];
   private lastAdapt = 0;
   private shadowDirty = true;
-  private lastShadow = 0;
+  private fitC = new THREE.Vector3(1e9, 0, 0);
+  private fitHalf = 0;
   private lastLight = new THREE.Vector3();
   simMs = Date.now();
   /** When set, the sun, sky and lit windows follow this moment instead of simMs (time of day turned off). */
@@ -198,19 +199,26 @@ export class Engine {
     return { building: this.doc.buildings[bi], point: hits[0].point };
   }
 
-  /** Fits the sun's shadow box to what the camera sees, snapped to texels so edges do not crawl. */
-  private fitShadow() {
+  /**
+   * Fits the sun's shadow box to what the camera sees, snapped to texels so edges do not crawl. The box is made a
+   * little larger than needed and kept while the view stays inside it, so the shadow map is re-rendered only when
+   * the view leaves it, the light moves, or the near trees change: not every frame of a pan. Returns true if refit.
+   */
+  private fitShadow(force: boolean) {
     const light = this.sky.sun;
     const t = this.controls.cur;
-    const half = THREE.MathUtils.clamp(t.dist * 0.9, 70, 900);
+    const want = THREE.MathUtils.clamp(t.dist * 0.9, 70, 900);
+    // look a little ahead of the target, toward where the camera is looking
+    const ahead = new THREE.Vector3(t.tx, t.ty, t.tz).add(new THREE.Vector3(Math.sin(t.az), 0, -Math.cos(t.az)).multiplyScalar(want * 0.35));
+    const ratio = want / (this.fitHalf / 1.2);
+    if (!force && ahead.distanceTo(this.fitC) < this.fitHalf * 0.16 && ratio > 0.8 && ratio < 1.2) return false;
+    this.fitC.copy(ahead);
+    const half = (this.fitHalf = want * 1.2);
     const sc = light.shadow.camera as THREE.OrthographicCamera;
     sc.left = -half; sc.right = half; sc.top = half; sc.bottom = -half;
     sc.updateProjectionMatrix();
     const dir = U.uLightDir.value;
-    const center = new THREE.Vector3(t.tx, t.ty, t.tz);
-    // look a little ahead of the target, toward where the camera is looking
-    const fwd = new THREE.Vector3(Math.sin(t.az), 0, -Math.cos(t.az)).multiplyScalar(half * 0.35);
-    center.add(fwd);
+    const center = ahead.clone();
     // snap in light space
     const texel = (2 * half) / light.shadow.mapSize.x;
     const lz = dir.clone().normalize();
@@ -224,6 +232,7 @@ export class Engine {
     light.target.updateMatrixWorld();
     light.updateMatrixWorld();
     light.shadow.normalBias = texel * 0.9;
+    return true;
   }
 
   /** One frame. A time jump re-renders the light probes at once. */
@@ -237,7 +246,7 @@ export class Engine {
     this.lastSim = this.simMs;
     const jump = jumped || Math.abs(simDt) > 120;
 
-    const moved = this.controls.update(dt);
+    this.controls.update(dt);
     const tLight = this.lightMs ?? this.simMs;
     const sky = skyAt(tLight, CENTER.lat, CENTER.lon);
     const clockL = localClock(tLight, TZ);
@@ -256,20 +265,19 @@ export class Engine {
       this.sky.update(sky, w, this.camera, Math.abs(simDt) < 3600 ? simDt : 0, jump);
       this.precip.update(this.camera, w.precipMmH, w.snowfallCmH, w.tempC, w.thunder, dt, U.uSunColor.value);
     }
-    this.trees.update(this.camera);
+    const treesChanged = this.trees.update(this.camera);
     for (const l of this.layers) l.update(dt, this.camera, this.controls.cur.dist);
 
-    // shadows: re-rendered when the view or light moves, and now and then for swaying trees
-    const now = performance.now();
+    // shadows: re-rendered only when the view leaves the shadow box, the light moves or the near trees change
+    // (buses, the one thing that moves, carry their own soft shadow)
     const lightMoved = this.lastLight.distanceToSquared(U.uLightDir.value) > 1e-7;
-    if (moved || lightMoved || this.shadowDirty || now - this.lastShadow > 250) {
-      this.fitShadow();
+    if (this.fitShadow(lightMoved || this.shadowDirty || treesChanged)) {
       this.renderer.shadowMap.needsUpdate = true;
-      this.lastShadow = now;
       this.shadowDirty = false;
       this.lastLight.copy(U.uLightDir.value);
     }
-    this.lampMesh.visible = this.controls.cur.dist < 1600;
+    // by day the white poles are only flecks from afar; at night their lit heads carry further
+    this.lampMesh.visible = this.controls.cur.dist < (U.uLamps.value > 0.2 ? 1600 : 380);
 
     this.post.render(dt);
     this.onFrame?.(dt);
