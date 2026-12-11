@@ -30,10 +30,12 @@ export interface LandmarkSpec {
 }
 
 // materials of the detail mesh (attribute aMat)
-const M = {
+export const M = {
   glass: 1, alu: 2, wood: 3, timber: 4, panel: 5, louvre: 6, yellow: 7, recess: 8, door: 9, pavers: 10,
   white: 11, rollup: 12, finGlass: 13, light: 14, darkMetal: 15, pane: 16, brick: 17, coping: 18, bin: 19, recycle: 20,
   railing: 21, red: 22, brownDoor: 23, brownMetal: 24, concrete: 25,
+  benchSteel: 26, woodSlat: 27, maroon: 28, shelterRed: 29, roofPanel: 30, signBlack: 31, stone: 32, bark: 33,
+  cream: 34, pink: 35, signBlue: 36,
 } as const;
 
 type Wall = number | [number, number];
@@ -315,7 +317,7 @@ export class Kit {
 }
 
 /** The look of every detail material, in one shader. */
-function detailMaterial() {
+export function detailMaterial() {
   const m = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.6, metalness: 0 });
   patchMaterial(m, {
     vertexHeader: 'attribute float aMat; varying float vMat; varying vec2 vMuv;',
@@ -404,6 +406,17 @@ function detailMaterial() {
         else if (id < 22.5) { c = vec3(0.3, 0.008, 0.016) * (0.95 + 0.08 * nn); dRough = 0.35; dMetal = 0.25; }
         else if (id < 23.5) { float pane = step(0.25, q.x) * step(q.x, 0.7) * step(1.4, q.y) * step(q.y, 2.1); c = mix(vec3(0.05, 0.035, 0.03), vec3(0.04, 0.05, 0.055), pane); dRough = mix(0.5, 0.05, pane); }
         else if (id < 24.5) { c = vec3(0.13, 0.08, 0.06); dRough = 0.5; dMetal = 0.5; }
+        else if (id > 25.5 && id < 26.5) { c = vec3(0.075, 0.095, 0.09); dRough = 0.45; dMetal = 0.5; }
+        else if (id > 26.5 && id < 27.5) { float gr = bwNoise(vec2(q.x * 30.0, q.y * 2.0)); c = vec3(0.32, 0.29, 0.25) * (0.75 + 0.35 * gr); dRough = 0.9; }
+        else if (id > 27.5 && id < 28.5) { c = vec3(0.17, 0.02, 0.04); dRough = 0.45; dMetal = 0.4; }
+        else if (id > 28.5 && id < 29.5) { c = vec3(0.32, 0.01, 0.02); dRough = 0.4; dMetal = 0.45; }
+        else if (id > 29.5 && id < 30.5) { c = vec3(0.62, 0.64, 0.62) * (0.85 + 0.2 * nn); dRough = 0.3; }
+        else if (id > 30.5 && id < 31.5) { c = vec3(0.018, 0.018, 0.02); dRough = 0.4; dMetal = 0.2; }
+        else if (id > 31.5 && id < 32.5) { c = vec3(0.36, 0.33, 0.28) * (0.7 + 0.45 * bwNoise(vBwWorld.xz * 6.0 + vBwWorld.y * 5.0)); dRough = 0.85; }
+        else if (id > 32.5 && id < 33.5) { c = vec3(0.09, 0.08, 0.07); dRough = 0.9; }
+        else if (id > 33.5 && id < 34.5) { c = vec3(0.62, 0.59, 0.5) * (0.88 + 0.16 * bwNoise(vBwWorld.xz * 3.0 + vBwWorld.y * 2.0)); dRough = 0.85; }
+        else if (id > 34.5 && id < 35.5) { c = vec3(0.6, 0.16, 0.24); dRough = 0.45; dMetal = 0.3; }
+        else if (id > 35.5 && id < 36.5) { c = vec3(0.02, 0.06, 0.4); dRough = 0.4; }
         else { float bd = line(q.x, 0.3, 0.012) * smoothstep(40.0, 6.0, length(vBwWorld - cameraPosition)); c = vec3(0.36, 0.33, 0.28) * (0.85 + 0.2 * nn) * (1.0 - bd * 0.12); dRough = 0.9; }
         // snow settles on anything level; rain darkens
         diffuseColor.rgb = c * mix(1.0, 0.85, uWet);

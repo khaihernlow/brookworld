@@ -90,7 +90,7 @@ function buildMasks(doc: CampusDoc, res: number) {
     ctx.fillStyle = chan[ch];
     for (const a of byKind(k)) fillRings(ctx, [a.r, ...(a.h ?? [])], toPx);
   }
-  // roads (asphalt) and paths (paving); tracks and unpaved paths are left as ground
+  // roads and most paths (asphalt), paved paths (paving); tracks and unpaved paths are left as ground
   const unpaved = new Set(['dirt', 'ground', 'grass', 'gravel', 'unpaved', 'sand', 'earth', 'mud', 'woodchips', 'fine_gravel', 'compacted']);
   const a0 = canvases[0].ctx;
   for (const l of doc.lines as Line[]) {
@@ -100,7 +100,8 @@ function buildMasks(doc: CampusDoc, res: number) {
       a0.lineWidth = Math.max(1, l.w / res);
       strokeLine(a0, l.p, toPx);
     } else if (l.k === 'foot' && !(l.s && unpaved.has(l.s))) {
-      a0.strokeStyle = l.s === 'asphalt' ? chan[0] : chan[1];
+      // untagged campus footpaths are asphalt (every one photographed round Roth Pond is); pavers where mapped so
+      a0.strokeStyle = !l.s || l.s === 'asphalt' || l.s === 'paved' ? chan[0] : chan[1];
       a0.lineWidth = Math.max(0.8, l.w / res);
       strokeLine(a0, l.p, toPx);
     } else if (l.k === 'stream') {
